@@ -13,6 +13,7 @@ services:
       # 必填：没有设置 SECRET_KEY 会直接报错退出，避免弱口令上线
       - SECRET_KEY=${SECRET_KEY:?请在 .env 中设置 SECRET_KEY}
       - PORT=3001
+      - MAX_FILE_SIZE=${MAX_FILE_SIZE:-20971520}
     volumes:
       # 持久化笔记数据库与上传文件；容器内路径固定为 /app/data
       - ${DATA_DIR:-./data}:/app/data

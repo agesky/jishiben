@@ -1,171 +1,123 @@
 # 云便签 · 私密云端记事本
 
-一个自己掌控的云端记录工具：打开网页就能写，内容自动保存到云端，换设备打开继续写。支持多条笔记、Markdown 排版、图片/附件，全部数据存在你自己的服务器上。
+打开网页就能写，内容自动保存，换台设备打开接着写——一个部署在自己服务器上的云端便签，不依赖任何第三方服务，数据完全由自己掌控。
 
-功能：
+## 功能特性
 
-- 随写随存，防抖自动同步，顶部实时显示同步状态
-- 多条笔记管理：新建、切换、删除、列表预览
-- Markdown 编辑 + 预览，排版友好
-- 图片直接粘贴 / 拖入即上传，附件一键上传
-- 多设备同步：列表定时刷新；若同一条被别的设备改动，自动合并最新版本
-- 单密钥私密访问，数据只归你一人
+- **随写随存**：停止输入后自动保存，顶部实时显示同步状态
+- **多设备同步**：手机、电脑打开同一网址即可使用；另一台设备的改动会自动合并，不会互相覆盖
+- **多条便签**：新建、切换、删除，列表带摘要预览
+- **Markdown**：编辑 / 预览一键切换
+- **图片与附件**：截图直接粘贴、文件拖入即上传
+- **私密访问**：单密钥解锁，只有知道密钥的人能用
 
-## 技术栈
+技术栈：React + TypeScript 前端，Node.js + Express 后端，SQLite 存储，Docker 分发。
 
-- 前端：React 19 + TypeScript + Vite + marked
-- 后端：Node.js + Express + TypeScript
-- 存储：SQLite（笔记元数据）+ 本地文件（上传的图片/附件）
-- 构建：GitHub Actions → GitHub Container Registry（GHCR）
-- 部署：Docker + docker-compose，可选 nginx + HTTPS
+## 快速开始
 
----
-
-## 一、整体流程（GitHub 构建镜像 → 服务器拉镜像部署）
-
-```
-你 push 代码/标签到 GitHub
-        │
-        ▼
-GitHub Actions 自动构建 Docker 镜像（amd64 + arm64）
-        │
-        ▼
-推送到 GHCR：ghcr.io/agesky/jishiben:latest
-        │
-        ▼
-服务器 docker compose pull 拉镜像 → up -d 起容器
-        │
-        ▼
-每个部署者用自己的 .env 设置 SECRET_KEY，互不干扰
-```
-
-## 二、首次配置 GitHub（一次性）
-
-1. 把本目录作为仓库推到你的 GitHub（见文末「六、推到 GitHub」）。
-2. 仓库设置里开启 Actions 读写权限：
-   - 进入仓库 **Settings → Actions → General**
-   - 找到 **Workflow permissions**，选择 **Read and write permissions**
-   - 勾选 **Allow GitHub Actions to create and approve pull requests**（可选）
-3. 如果仓库是**私有**的，GHCR 镜像默认也是私有，服务器拉取前需要登录（见第四步）。公开仓库可跳过登录。
-4. 触发构建（满足任一即可）：
-   - 往 `main` / `master` 分支 push 代码 → 生成 `latest` 标签镜像
-   - push 一个 `v` 开头的标签，如 `git tag v1.0.0 && git push origin v1.0.0` → 生成 `1.0.0`、`v1.0.0`、`1.0.0`(major.minor) 标签
-   - 在仓库 **Actions** 页面手动点 **Run workflow**
-5. 构建完成后，在仓库页面右侧 **Packages** 里能看到 `jishiben` 镜像。
-
-工作流文件在 `.github/workflows/docker-publish.yml`，镜像名会自动取 `仓库名/仓库名`，全小写，无需手改。
-
-## 三、服务器部署（拉镜像方式）
+前提：一台装了 Docker 的服务器（x86 或 ARM 均可）。
 
 ```bash
-# 1. 在服务器上建一个目录，只需要两个文件
+# 1. 准备目录和配置文件
 mkdir jishiben && cd jishiben
-#    把仓库里的 docker-compose.yml 和 deploy.env.example 拷进来
+curl -O https://raw.githubusercontent.com/agesky/jishiben/main/docker-compose.yml
+curl -O https://raw.githubusercontent.com/agesky/jishiben/main/deploy.env.example
+mv deploy.env.example .env
 
-# 2. 准备自己的配置（每个部署者各自设置）
-cp deploy.env.example .env
-#   编辑 .env：
-#     IMAGE      默认已指向 ghcr.io/agesky/jishiben:latest，fork 后改成自己的（全小写）
-#     SECRET_KEY 改成你自己的随机长串：openssl rand -hex 24
-#     PORT       对外端口，默认 3001
+# 2. 编辑 .env，把 SECRET_KEY 改成你自己的随机长串
+#    生成一个：openssl rand -hex 24
 
-# 3. 如果是私有仓库，先登录 GHCR（公开仓库跳过）
-#    echo "<PAT>" | docker login ghcr.io -u agesky --password-stdin
-#    PAT 在 GitHub: Settings → Developer settings → Personal access tokens → Tokens(classic)
-#    需要 read:packages 权限
-
-# 4. 拉取镜像并启动
-docker compose pull
+# 3. 启动
 docker compose up -d
-
-# 查看状态 / 日志
-docker compose ps
-docker compose logs -f
 ```
 
-访问 `http://服务器IP:3001`，输入你设置的 SECRET_KEY 即可使用。
+访问 `http://服务器IP:3001`，输入你设置的密钥即可使用。
 
-### 升级到新版本
+> 公网使用建议配上 HTTPS，见下文「绑定域名」。
+
+## 配置说明
+
+所有配置都在 `.env` 文件里，按需修改：
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `SECRET_KEY` | 无（**必填**） | 访问密钥，忘了只能改文件重启 |
+| `PORT` | `3001` | 对外端口 |
+| `DATA_DIR` | `./data` | 数据目录（数据库 + 上传文件） |
+| `MAX_FILE_SIZE` | `20971520`（20MB） | 单个上传文件大小上限（字节） |
+| `IMAGE` | `ghcr.io/agesky/jishiben:latest` | 镜像地址，一般不用改 |
+
+没设置 `SECRET_KEY` 时启动会直接报错退出，这是刻意设计，避免带弱口令上线。
+
+## 日常使用
+
+**升级版本**
 
 ```bash
-docker compose pull      # 拉取最新镜像
-docker compose up -d     # 用新镜像重建容器（数据不丢）
+docker compose pull && docker compose up -d
 ```
 
-### 数据持久化
+**数据备份与恢复**
 
-笔记和上传文件都在宿主机的 `./data/` 目录（SQLite 数据库 + 上传文件），通过 volumes 挂进容器。`docker compose down`、容器重建、镜像升级都不会丢数据。
+所有笔记和上传的文件都在 `DATA_DIR` 指向的目录里：
 
-> 注意：`SECRET_KEY` 是必填项。没在 `.env` 里设置时 `docker compose` 会直接报错退出，避免把弱口令/空密钥上线。
+```bash
+tar -czf jishiben-backup-$(date +%F).tar.gz data/
+```
 
-## 四、绑定域名 + HTTPS（可选）
+恢复时把 `data/` 放回原目录再启动即可。升级、重建容器都不会丢数据。
 
-用 nginx 反代到 3001 端口并配 Certbot 免费证书，参考 `nginx.conf.example`：
+**绑定域名 + HTTPS**（可选）
 
-1. 把 `server_name` 和证书路径换成你的域名
-2. `proxy_pass` 指向 `http://127.0.0.1:3001`
-3. `client_max_body_size` ≥ 后端 `MAX_FILE_SIZE`（默认 20MB，示例给 25m）
+用 nginx 反代到 3001 端口并签发证书，参考仓库里的 `nginx.conf.example`。注意 `client_max_body_size` 要大于上传大小上限（默认 20MB，示例给 25m）。
 
 ```bash
 sudo certbot --nginx -d your-domain.com
 ```
 
-> 明文 HTTP 传输密钥有风险，公网使用强烈建议上 HTTPS。
+## 常见问题
 
-## 五、本地开发（不构建镜像）
+**忘记密钥怎么办？**
+密钥无法找回（设计如此）。编辑服务器上的 `.env` 换一个新密钥，然后 `docker compose up -d`，所有数据不受影响。
 
-需要 Node.js 20+。
+**可以多人一起用吗？**
+目前是单密钥设计，知道密钥的人共用同一份数据，适合个人或互相信任的小圈子。部署多套实例（不同端口、不同密钥、不同数据目录）也可以实现多人隔离使用。
+
+**数据存在哪里？**
+全部在你的服务器上：笔记在 SQLite 数据库，图片/附件是普通文件，都在 `data/` 目录。
+
+## 从源码运行 / 二次开发
 
 ```bash
+git clone https://github.com/agesky/jishiben.git
+cd jishiben
 cp .env.example .env      # 改 SECRET_KEY
 npm run install:all       # 安装前后端依赖
-npm run dev               # 前端 5173 / 后端 3001
+npm run dev               # 前端 http://localhost:5173，后端 3001
 ```
 
-本地开发用 `.env`（在仓库根目录）；服务器部署用 `deploy.env.example` 生成的 `.env`（在服务器目录），两者用途不同。
+想基于它做自己的版本？Fork 之后即可复用仓库自带的 GitHub Actions 工作流（`.github/workflows/docker-publish.yml`）：
 
-## 六、推到 GitHub
+1. 在仓库设置中开启 **Settings → Actions → General → Workflow permissions → Read and write**
+2. push 到 `main` 自动构建并推送 `ghcr.io/你的用户名/仓库名:latest`（镜像名自动取仓库名，无需改配置）；push `v1.0.0` 形式的标签会额外生成版本号镜像
+3. 若仓库为私有，GHCR 镜像默认私有，服务器拉取前需用 PAT（`read:packages` 权限）执行 `docker login ghcr.io`
 
-```bash
-git init
-git remote add origin https://github.com/agesky/jishiben.git
-git add .
-git commit -m "初始提交：云便签云端记事本"
-git branch -M main
-git push -u origin main
-# 打版本标签触发带版本号的镜像构建
-git tag v1.0.0 && git push origin v1.0.0
-```
+构建细节见 `Dockerfile`（多阶段构建，支持 amd64 / arm64）。
 
-> 本仓库已初始化 Git 并完成首次提交，你只需加 remote 并 push 即可。
+## API
 
-## 七、关于密钥
-
-- `SECRET_KEY` 是唯一访问凭证，前端靠它解锁，后端靠它校验 API
-- 忘了无法找回（设计使然），只能改服务器上的 `.env` 再 `docker compose up -d`
-- 生成随机串：`openssl rand -hex 24`
-- 多人各自部署时各自设置，互不影响
-
-## 八、数据备份
-
-```bash
-tar -czf notes-backup-$(date +%F).tar.gz data/
-```
-
-把备份的 `data/` 放回服务器目录即可恢复。
-
-## 九、API 一览
+应用前后端通过 REST API 交互，所有接口（除文件读取）要求 `Authorization: Bearer <SECRET_KEY>`：
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/health` | 校验密钥 |
 | GET | `/api/notes` | 笔记列表（含摘要） |
 | GET | `/api/notes/:id` | 单条笔记正文 |
 | POST | `/api/notes` | 新建笔记 |
 | PUT | `/api/notes/:id` | 更新（带 version 乐观锁，可 `force: true` 覆盖） |
 | DELETE | `/api/notes/:id` | 删除笔记及关联文件 |
 | POST | `/api/files` | 上传文件（multipart，字段 `file`） |
-| GET | `/api/files/:id?token=` | 读取文件（图片 URL 内嵌 token） |
+| GET | `/api/files/:id?token=` | 读取文件 |
 | DELETE | `/api/files/:id` | 删除文件 |
+| GET | `/api/health` | 校验密钥 |
 
-所有 API（除文件读取用 query token 外）都要求 `Authorization: Bearer <SECRET_KEY>`。
+欢迎提 Issue 和 PR。
