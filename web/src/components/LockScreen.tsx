@@ -32,7 +32,7 @@ export function LockScreen({ onUnlock }: Props) {
     <div className="lock-screen">
       <form className="lock-card" onSubmit={submit}>
         <div className="lock-logo">📝</div>
-        <h1 className="lock-title">云纸张</h1>
+        <h1 className="lock-title">云便签</h1>
         <p className="lock-subtitle">你的私密云端记事本</p>
         <input
           className="lock-input"

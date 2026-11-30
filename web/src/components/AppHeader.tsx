@@ -19,7 +19,7 @@ export function AppHeader({ sync, onNew, onLock }: Props) {
     <header className="app-header">
       <div className="header-brand">
         <span className="brand-icon">📝</span>
-        <span className="brand-name">云纸张</span>
+        <span className="brand-name">云便签</span>
       </div>
       <div className="header-actions">
         <span className={`sync-badge sync-${sync}`}>

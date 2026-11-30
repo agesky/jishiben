@@ -1,4 +1,4 @@
-# 云纸张 · 私密云端记事本
+# 云便签 · 私密云端记事本
 
 一个自己掌控的云端记录工具：打开网页就能写，内容自动保存到云端，换设备打开继续写。支持多条笔记、Markdown 排版、图片/附件，全部数据存在你自己的服务器上。
 
@@ -30,7 +30,7 @@
 GitHub Actions 自动构建 Docker 镜像（amd64 + arm64）
         │
         ▼
-推送到 GHCR：ghcr.io/你的用户名/cloud-notes:latest
+推送到 GHCR：ghcr.io/agesky/jishiben:latest
         │
         ▼
 服务器 docker compose pull 拉镜像 → up -d 起容器
@@ -51,7 +51,7 @@ GitHub Actions 自动构建 Docker 镜像（amd64 + arm64）
    - 往 `main` / `master` 分支 push 代码 → 生成 `latest` 标签镜像
    - push 一个 `v` 开头的标签，如 `git tag v1.0.0 && git push origin v1.0.0` → 生成 `1.0.0`、`v1.0.0`、`1.0.0`(major.minor) 标签
    - 在仓库 **Actions** 页面手动点 **Run workflow**
-5. 构建完成后，在仓库页面右侧 **Packages** 里能看到 `cloud-notes` 镜像。
+5. 构建完成后，在仓库页面右侧 **Packages** 里能看到 `jishiben` 镜像。
 
 工作流文件在 `.github/workflows/docker-publish.yml`，镜像名会自动取 `仓库名/仓库名`，全小写，无需手改。
 
@@ -59,18 +59,18 @@ GitHub Actions 自动构建 Docker 镜像（amd64 + arm64）
 
 ```bash
 # 1. 在服务器上建一个目录，只需要两个文件
-mkdir cloud-notes && cd cloud-notes
+mkdir jishiben && cd jishiben
 #    把仓库里的 docker-compose.yml 和 deploy.env.example 拷进来
 
 # 2. 准备自己的配置（每个部署者各自设置）
 cp deploy.env.example .env
 #   编辑 .env：
-#     IMAGE      改成 ghcr.io/你的用户名/cloud-notes:latest（全小写）
+#     IMAGE      默认已指向 ghcr.io/agesky/jishiben:latest，fork 后改成自己的（全小写）
 #     SECRET_KEY 改成你自己的随机长串：openssl rand -hex 24
 #     PORT       对外端口，默认 3001
 
 # 3. 如果是私有仓库，先登录 GHCR（公开仓库跳过）
-#    echo "<PAT>" | docker login ghcr.io -u <你的用户名> --password-stdin
+#    echo "<PAT>" | docker login ghcr.io -u agesky --password-stdin
 #    PAT 在 GitHub: Settings → Developer settings → Personal access tokens → Tokens(classic)
 #    需要 read:packages 权限
 
@@ -128,9 +128,9 @@ npm run dev               # 前端 5173 / 后端 3001
 
 ```bash
 git init
-git remote add origin https://github.com/你的用户名/cloud-notes.git
+git remote add origin https://github.com/agesky/jishiben.git
 git add .
-git commit -m "初始提交：云纸张云端记事本"
+git commit -m "初始提交：云便签云端记事本"
 git branch -M main
 git push -u origin main
 # 打版本标签触发带版本号的镜像构建

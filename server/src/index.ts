@@ -205,6 +205,6 @@ if (fs.existsSync(WEB_DIST)) {
 }
 
 app.listen(PORT, '0.0.0.0', () => {
-  console.log(`[cloud-notes] server running at http://0.0.0.0:${PORT}`);
-  console.log(`[cloud-notes] data dir: ${UPLOAD_DIR}`);
+  console.log(`[jishiben] server running at http://0.0.0.0:${PORT}`);
+  console.log(`[jishiben] data dir: ${UPLOAD_DIR}`);
 });
