@@ -1,0 +1,243 @@
+import { Hono } from 'hono';
+
+/* ------------------------------------------------------------------ */
+/* 类型定义                                                             */
+/* ------------------------------------------------------------------ */
+export interface Env {
+  DB: D1Database;
+  FILES: R2Bucket;
+  SECRET_KEY?: string;
+  MAX_FILE_SIZE?: string;
+}
+
+interface NoteRow {
+  id: string;
+  title: string;
+  content: string;
+  created_at: number;
+  updated_at: number;
+  version: number;
+}
+
+interface FileRow {
+  id: string;
+  stored_name: string;
+  original_name: string;
+  mime_type: string;
+  size: number;
+  note_id: string | null;
+  created_at: number;
+}
+
+/* 未修改的占位密钥，视为"未配置"，应用锁定直到部署者设置真实密钥 */
+const PLACEHOLDER_KEYS = new Set(['', 'change_me', 'changeme', 'please-change-me', 'change-me']);
+
+/* ------------------------------------------------------------------ */
+/* 工具                                                                 */
+/* ------------------------------------------------------------------ */
+/** 恒定时间字符串比较，防时序攻击 */
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** 惰性建表：一键部署 / 新建 D1 后首次请求自动完成初始化。
+ *  逐条执行而非 db.exec(多条SQL)，兼容 wrangler dev 的本地 D1 模拟。 */
+let schemaReady: Promise<void> | null = null;
+function ensureSchema(db: D1Database): Promise<void> {
+  if (!schemaReady) {
+    const p: Promise<void> = (async () => {
+      await db
+        .prepare(
+          `CREATE TABLE IF NOT EXISTS notes (
+             id          TEXT PRIMARY KEY,
+             title       TEXT NOT NULL DEFAULT '',
+             content     TEXT NOT NULL DEFAULT '',
+             created_at  INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL,
+             version     INTEGER NOT NULL DEFAULT 1
+           )`
+        )
+        .run();
+      await db
+        .prepare(
+          `CREATE TABLE IF NOT EXISTS files (
+             id            TEXT PRIMARY KEY,
+             stored_name   TEXT NOT NULL,
+             original_name TEXT NOT NULL,
+             mime_type     TEXT NOT NULL,
+             size          INTEGER NOT NULL,
+             note_id       TEXT,
+             created_at    INTEGER NOT NULL
+           )`
+        )
+        .run();
+    })().catch((err) => {
+      console.error('[ensureSchema] failed:', err instanceof Error ? err.stack ?? err.message : String(err));
+      schemaReady = null;
+      throw err;
+    });
+    schemaReady = p;
+  }
+  return schemaReady;
+}
+
+/* ------------------------------------------------------------------ */
+/* 应用                                                                 */
+/* ------------------------------------------------------------------ */
+const app = new Hono<{ Bindings: Env }>();
+
+/** 统一鉴权中间件：Authorization: Bearer <key>，文件读取兼容 ?token= */
+app.use('/api/*', async (c, next) => {
+  try {
+    await ensureSchema(c.env.DB);
+  } catch (err) {
+    console.error('[middleware] DB init error:', err);
+    return c.json({ error: 'DB_INIT_FAILED', message: '数据库初始化失败，请稍后重试' }, 500);
+  }
+
+  const secret = (c.env.SECRET_KEY ?? '').trim();
+  if (PLACEHOLDER_KEYS.has(secret.toLowerCase())) {
+    return c.json(
+      { error: 'NOT_CONFIGURED', message: '应用还未配置访问密钥，请在 Cloudflare Dashboard 中修改 SECRET_KEY' },
+      503
+    );
+  }
+
+  const header = c.req.header('Authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : (c.req.query('token') ?? '');
+  if (!token || !safeEqual(token, secret)) {
+    return c.json({ error: 'UNAUTHORIZED', message: '访问密钥无效' }, 401);
+  }
+  await next();
+});
+
+/* ---------- 健康检查：前端用它校验密钥 ---------- */
+app.get('/api/health', (c) => c.json({ ok: true, serverTime: Date.now() }));
+
+/* ---------- 笔记 CRUD ---------- */
+app.get('/api/notes', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes ORDER BY updated_at DESC'
+  ).all();
+  return c.json({ notes: results });
+});
+
+app.get('/api/notes/:id', async (c) => {
+  const note = await c.env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(c.req.param('id')).first<NoteRow>();
+  if (!note) return c.json({ error: 'NOT_FOUND', message: '笔记不存在' }, 404);
+  return c.json({ note });
+});
+
+app.post('/api/notes', async (c) => {
+  let title = '';
+  let content = '';
+  const body = await c.req.json().catch(() => null);
+  if (body) {
+    if (typeof body.title === 'string') title = body.title;
+    if (typeof body.content === 'string') content = body.content;
+  }
+  const t = Date.now();
+  const id = crypto.randomUUID();
+  await c.env.DB.prepare(
+    'INSERT INTO notes (id, title, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, 1)'
+  ).bind(id, title, content, t, t).run();
+  return c.json({ note: { id, title, content, created_at: t, updated_at: t, version: 1 } }, 201);
+});
+
+app.put('/api/notes/:id', async (c) => {
+  const id = c.req.param('id');
+  const existing = await c.env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first<NoteRow>();
+  if (!existing) return c.json({ error: 'NOT_FOUND', message: '笔记不存在' }, 404);
+
+  const body: any = await c.req.json().catch(() => ({}));
+  const force = body?.force === true;
+  const clientVersion = Number(body?.version);
+  if (!force && Number.isFinite(clientVersion) && clientVersion !== existing.version) {
+    return c.json({ error: 'VERSION_CONFLICT', message: '该笔记已在其他设备更新', note: existing }, 409);
+  }
+
+  const title = typeof body?.title === 'string' ? body.title : existing.title;
+  const content = typeof body?.content === 'string' ? body.content : existing.content;
+  const t = Date.now();
+  const nextVersion = existing.version + 1;
+
+  await c.env.DB.prepare(
+    'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ?'
+  ).bind(title, content, t, nextVersion, id).run();
+
+  return c.json({ note: { ...existing, title, content, updated_at: t, version: nextVersion } });
+});
+
+app.delete('/api/notes/:id', async (c) => {
+  const id = c.req.param('id');
+  const { results } = await c.env.DB.prepare('SELECT stored_name FROM files WHERE note_id = ?').bind(id).all<{
+    stored_name: string;
+  }>();
+  for (const f of results) await c.env.FILES.delete(f.stored_name);
+  await c.env.DB.prepare('DELETE FROM files WHERE note_id = ?').bind(id).run();
+  const r = await c.env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run();
+  if ((r.meta.changes ?? 0) === 0) return c.json({ error: 'NOT_FOUND', message: '笔记不存在' }, 404);
+  return c.json({ ok: true });
+});
+
+/* ---------- 文件上传 / 读取 / 删除 ---------- */
+app.post('/api/files', async (c) => {
+  const form = await c.req.parseBody().catch(() => null);
+  const file = form?.['file'];
+  if (!(file instanceof File)) {
+    return c.json({ error: 'NO_FILE', message: '没有收到文件' }, 400);
+  }
+  const maxSize = Number(c.env.MAX_FILE_SIZE || 20 * 1024 * 1024);
+  if (file.size > maxSize) {
+    return c.json({ error: 'TOO_LARGE', message: `文件超过大小限制 (${Math.round(maxSize / 1024 / 1024)}MB)` }, 413);
+  }
+
+  const id = crypto.randomUUID();
+  const ext = file.name.includes('.') ? '.' + file.name.split('.').pop()!.slice(0, 16) : '';
+  const key = id + ext;
+  const noteId = typeof form?.['note_id'] === 'string' ? form['note_id'] : null;
+
+  await c.env.FILES.put(key, await file.arrayBuffer(), {
+    httpMetadata: { contentType: file.type || 'application/octet-stream' },
+  });
+  await c.env.DB.prepare(
+    'INSERT INTO files (id, stored_name, original_name, mime_type, size, note_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).bind(id, key, file.name, file.type || 'application/octet-stream', file.size, noteId, Date.now()).run();
+
+  const token = encodeURIComponent((c.req.header('Authorization') ?? '').slice(7));
+  return c.json(
+    { file: { id, name: file.name, mime: file.type, size: file.size, url: `/api/files/${id}?token=${token}` } },
+    201
+  );
+});
+
+app.get('/api/files/:id', async (c) => {
+  const row = await c.env.DB.prepare('SELECT * FROM files WHERE id = ?').bind(c.req.param('id')).first<FileRow>();
+  if (!row) return c.text('Not Found', 404);
+  const obj = await c.env.FILES.get(row.stored_name);
+  if (!obj) return c.text('Not Found', 404);
+
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set('Content-Type', row.mime_type);
+  headers.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(row.original_name)}`);
+  return new Response(obj.body, { headers });
+});
+
+app.delete('/api/files/:id', async (c) => {
+  const row = await c.env.DB.prepare('SELECT stored_name FROM files WHERE id = ?')
+    .bind(c.req.param('id'))
+    .first<FileRow>();
+  if (!row) return c.json({ error: 'NOT_FOUND' }, 404);
+  await c.env.FILES.delete(row.stored_name);
+  await c.env.DB.prepare('DELETE FROM files WHERE id = ?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+
+/* ---------- 兜底：未知 API 路径 ---------- */
+app.all('/api/*', (c) => c.json({ error: 'NOT_FOUND', message: '接口不存在' }, 404));
+
+export default app;

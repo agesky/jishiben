@@ -2,12 +2,30 @@
   "name": "cloud-notes",
   "version": "1.0.0",
   "private": true,
-  "description": "私密云端记事本 - 随写随存、多设备同步、支持 Markdown 与图片",
+  "description": "云便签 - 私密云端记事本（支持 Docker 自托管与 Cloudflare Workers 部署）",
   "scripts": {
     "dev": "npm run dev --prefix server & npm run dev --prefix web",
-    "build": "npm run build --prefix web && npm run build --prefix server",
+    "build": "npm run build:web",
+    "build:web": "npm ci --prefix web --no-audit --no-fund && npm run build --prefix web",
+    "build:node": "npm ci --prefix web --no-audit --no-fund && npm ci --prefix server --no-audit --no-fund && npm run build --prefix web && npm run build --prefix server",
     "start": "npm run start --prefix server",
+    "dev:cf": "npm run build:web && wrangler dev",
+    "deploy:cf": "npm run build:web && wrangler deploy",
     "install:all": "npm install --prefix server && npm install --prefix web"
+  },
+  "dependencies": {
+    "hono": "^4.9.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "wrangler": "^4.42.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SECRET_KEY": {
+        "description": "访问密钥。部署完成后请在 Cloudflare Dashboard → Settings → Variables and Secrets 把 SECRET_KEY 改成自己的随机长串（可用 `openssl rand -hex 32` 生成）；保持默认值 CHANGE_ME 时应用会拒绝访问。"
+      }
+    }
   },
   "engines": {
     "node": ">=20"

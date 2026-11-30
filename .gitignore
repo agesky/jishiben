@@ -2,6 +2,9 @@ node_modules/
 dist/
 data/
 web/.vite/
+.wrangler/
+.dev.vars
+.wrangler-dev.log
 *.db
 *.db-shm
 *.db-wal
