@@ -1,0 +1,15 @@
+node_modules/
+dist/
+data/
+*.db
+*.db-shm
+*.db-wal
+*.tsbuildinfo
+*.log
+.DS_Store
+
+# 本地密钥文件，但不忽略示例
+.env
+.env.*
+!.env.example
+!deploy.env.example

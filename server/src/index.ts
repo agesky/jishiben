@@ -1,0 +1,210 @@
+import express, { type Request, type Response } from 'express';
+import cors from 'cors';
+import multer from 'multer';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PORT, MAX_FILE_SIZE, UPLOAD_DIR, WEB_DIST } from './config.js';
+import { db, type NoteRow, type FileRow } from './db.js';
+import { requireAuth, isValidSecret } from './auth.js';
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '20mb' }));
+
+/* ------------------------------------------------------------------ */
+/* 工具                                                                 */
+/* ------------------------------------------------------------------ */
+const now = () => Date.now();
+const uid = () => crypto.randomUUID();
+
+/* ------------------------------------------------------------------ */
+/* 认证健康检查：前端用它判断密钥是否正确                             */
+/* ------------------------------------------------------------------ */
+app.get('/api/health', requireAuth, (_req: Request, res: Response) => {
+  res.json({ ok: true, serverTime: now() });
+});
+
+/* ------------------------------------------------------------------ */
+/* 笔记 CRUD                                                            */
+/* ------------------------------------------------------------------ */
+
+// 列表：只返回元数据，不含正文，减小体积
+app.get('/api/notes', requireAuth, (_req: Request, res: Response) => {
+  const rows = db
+    .prepare(
+      'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes ORDER BY updated_at DESC'
+    )
+    .all() as Array<Omit<NoteRow, 'content'> & { excerpt: string }>;
+  res.json({ notes: rows });
+});
+
+// 单条：含正文
+app.get('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
+  const row = db.prepare('SELECT * FROM notes WHERE id = ?').get(req.params.id) as NoteRow | undefined;
+  if (!row) return res.status(404).json({ error: 'NOT_FOUND', message: '笔记不存在' });
+  res.json({ note: row });
+});
+
+// 新建
+app.post('/api/notes', requireAuth, (req: Request, res: Response) => {
+  const title = typeof req.body?.title === 'string' ? req.body.title : '';
+  const content = typeof req.body?.content === 'string' ? req.body.content : '';
+  const t = now();
+  const note: NoteRow = {
+    id: uid(),
+    title,
+    content,
+    created_at: t,
+    updated_at: t,
+    version: 1,
+  };
+  db.prepare(
+    'INSERT INTO notes (id, title, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(note.id, note.title, note.content, note.created_at, note.updated_at, note.version);
+  res.status(201).json({ note });
+});
+
+// 更新（带 version 乐观锁，冲突返回 409）
+app.put('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
+  const existing = db.prepare('SELECT * FROM notes WHERE id = ?').get(req.params.id) as NoteRow | undefined;
+  if (!existing) return res.status(404).json({ error: 'NOT_FOUND', message: '笔记不存在' });
+
+  const clientVersion = Number(req.body?.version);
+  const force = req.body?.force === true;
+  if (!force && Number.isFinite(clientVersion) && clientVersion !== existing.version) {
+    return res.status(409).json({
+      error: 'VERSION_CONFLICT',
+      message: '该笔记已在其他设备更新',
+      note: existing,
+    });
+  }
+
+  const title = typeof req.body?.title === 'string' ? req.body.title : existing.title;
+  const content = typeof req.body?.content === 'string' ? req.body.content : existing.content;
+  const t = now();
+  const nextVersion = existing.version + 1;
+
+  db.prepare(
+    'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ?'
+  ).run(title, content, t, nextVersion, existing.id);
+
+  res.json({
+    note: { ...existing, title, content, updated_at: t, version: nextVersion },
+  });
+});
+
+// 删除（同时清理其关联的文件）
+app.delete('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
+  const files = db.prepare('SELECT stored_name FROM files WHERE note_id = ?').all(req.params.id) as {
+    stored_name: string;
+  }[];
+  for (const f of files) {
+    try {
+      fs.unlinkSync(path.join(UPLOAD_DIR, f.stored_name));
+    } catch {
+      /* 文件可能已不存在，忽略 */
+    }
+  }
+  db.prepare('DELETE FROM files WHERE note_id = ?').run(req.params.id);
+  const result = db.prepare('DELETE FROM notes WHERE id = ?').run(req.params.id);
+  if (result.changes === 0) return res.status(404).json({ error: 'NOT_FOUND', message: '笔记不存在' });
+  res.json({ ok: true });
+});
+
+/* ------------------------------------------------------------------ */
+/* 文件（图片 / 附件）上传与读取                                        */
+/* 文件读取走 API 而不是静态目录，保证图片 URL 也受密钥保护           */
+/* ------------------------------------------------------------------ */
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).slice(0, 16);
+    cb(null, `${uid()}${ext}`);
+  },
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: MAX_FILE_SIZE },
+});
+
+app.post('/api/files', requireAuth, upload.single('file'), (req: Request, res: Response) => {
+  if (!req.file) return res.status(400).json({ error: 'NO_FILE', message: '没有收到文件' });
+  const noteId = typeof req.body?.note_id === 'string' ? req.body.note_id : null;
+  const record: FileRow = {
+    id: uid(),
+    stored_name: req.file.filename,
+    original_name: req.file.originalname,
+    mime_type: req.file.mimetype,
+    size: req.file.size,
+    note_id: noteId,
+    created_at: now(),
+  };
+  db.prepare(
+    'INSERT INTO files (id, stored_name, original_name, mime_type, size, note_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(
+    record.id,
+    record.stored_name,
+    record.original_name,
+    record.mime_type,
+    record.size,
+    record.note_id,
+    record.created_at
+  );
+  res.status(201).json({
+    file: {
+      id: record.id,
+      name: record.original_name,
+      mime: record.mime_type,
+      size: record.size,
+      url: `/api/files/${record.id}?token=${encodeURIComponent(req.headers.authorization!.slice(7))}`,
+    },
+  });
+});
+
+// 注意：图片 <img> 无法设置 Authorization 头，因此读取接口支持 ?token= 查询参数
+app.get('/api/files/:id', (req: Request, res: Response) => {
+  const token = typeof req.query.token === 'string' ? req.query.token : '';
+  const header = req.headers.authorization;
+  const secret = header?.startsWith('Bearer ') ? header.slice(7).trim() : token;
+  if (!isValidSecret(secret)) return res.status(401).send('Unauthorized');
+
+  const row = db.prepare('SELECT * FROM files WHERE id = ?').get(req.params.id) as FileRow | undefined;
+  if (!row) return res.status(404).send('Not Found');
+  const filePath = path.join(UPLOAD_DIR, row.stored_name);
+  if (!fs.existsSync(filePath)) return res.status(404).send('Not Found');
+
+  res.setHeader('Content-Type', row.mime_type);
+  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(row.original_name)}`);
+  res.sendFile(filePath);
+});
+
+// 删除单个文件
+app.delete('/api/files/:id', requireAuth, (req: Request, res: Response) => {
+  const row = db.prepare('SELECT stored_name FROM files WHERE id = ?').get(req.params.id) as
+    | { stored_name: string }
+    | undefined;
+  if (!row) return res.status(404).json({ error: 'NOT_FOUND' });
+  try {
+    fs.unlinkSync(path.join(UPLOAD_DIR, row.stored_name));
+  } catch {
+    /* ignore */
+  }
+  db.prepare('DELETE FROM files WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+/* ------------------------------------------------------------------ */
+/* 生产环境：托管前端静态资源                                          */
+/* ------------------------------------------------------------------ */
+if (fs.existsSync(WEB_DIST)) {
+  app.use(express.static(WEB_DIST));
+  app.get('*', (_req: Request, res: Response) => {
+    res.sendFile(path.join(WEB_DIST, 'index.html'));
+  });
+}
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`[cloud-notes] server running at http://0.0.0.0:${PORT}`);
+  console.log(`[cloud-notes] data dir: ${UPLOAD_DIR}`);
+});

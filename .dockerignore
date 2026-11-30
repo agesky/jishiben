@@ -1,0 +1,26 @@
+# 依赖：构建阶段会重新安装，不上传本地 node_modules
+**/node_modules
+
+# 本地构建产物：镜像内会重新构建
+**/dist
+**/*.tsbuildinfo
+
+# 数据：笔记数据和上传文件绝不打进镜像
+data
+*.db
+*.db-shm
+*.db-wal
+
+# 密钥与本地配置
+.env
+.env.*
+
+# Git 与文档
+.git
+.gitignore
+README.md
+nginx.conf.example
+
+# 编辑器/系统
+.DS_Store
+*.log

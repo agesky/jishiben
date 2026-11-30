@@ -1,0 +1,38 @@
+import type { SyncState } from '../types';
+
+interface Props {
+  sync: SyncState;
+  onNew: () => void;
+  onLock: () => void;
+}
+
+const syncLabel: Record<SyncState, string> = {
+  idle: '准备就绪',
+  saving: '保存中…',
+  saved: '已同步',
+  error: '同步失败',
+};
+
+/** 顶部栏 */
+export function AppHeader({ sync, onNew, onLock }: Props) {
+  return (
+    <header className="app-header">
+      <div className="header-brand">
+        <span className="brand-icon">📝</span>
+        <span className="brand-name">云纸张</span>
+      </div>
+      <div className="header-actions">
+        <span className={`sync-badge sync-${sync}`}>
+          <span className="sync-dot" />
+          {syncLabel[sync]}
+        </span>
+        <button className="btn btn-primary" onClick={onNew}>
+          ＋ 新建笔记
+        </button>
+        <button className="btn btn-ghost" onClick={onLock} title="锁定">
+          锁定
+        </button>
+      </div>
+    </header>
+  );
+}

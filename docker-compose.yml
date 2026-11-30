@@ -1,0 +1,24 @@
+# 从 GitHub Container Registry 拉取镜像部署。
+# 部署前在你的服务器上创建 .env（参考 deploy.env.example），设置 IMAGE 和 SECRET_KEY。
+# 每个部署者各自设置自己的密钥，互不影响。
+services:
+  cloud-notes:
+    # 镜像地址可在 .env 的 IMAGE 覆盖；默认占位，部署时务必改成你自己的仓库
+    image: ${IMAGE:-ghcr.io/OWNER/REPO:latest}
+    container_name: cloud-notes
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      # 必填：没有设置 SECRET_KEY 会直接报错退出，避免弱口令上线
+      - SECRET_KEY=${SECRET_KEY:?请在 .env 中设置 SECRET_KEY}
+      - PORT=3001
+    volumes:
+      # 持久化笔记数据库与上传文件；容器内路径固定为 /app/data
+      - ${DATA_DIR:-./data}:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health',{headers:{Authorization:'Bearer '+process.env.SECRET_KEY}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
