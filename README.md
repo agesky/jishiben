@@ -122,7 +122,7 @@ docker compose up -d
 |--------|----------|
 | `CLOUDFLARE_API_TOKEN` | Cloudflare Dashboard → My Profile → API Tokens → Create Token，选 **Edit Cloudflare Workers** 模板，Account Resources 限定自己的账号 |
 | `CLOUDFLARE_ACCOUNT_ID` | Dashboard 右侧栏的 Account ID，或执行 `npx wrangler whoami` |
-| `CLOUDFLARE_D1_DATABASE_ID` | Dashboard → D1 → `jishiben-db` 的 Database ID；也可执行 `npx wrangler d1 list`。一键部署生成的那个克隆仓库里，`wrangler.jsonc` 已被回填了真实 ID，可直接复制 |
+| `CLOUDFLARE_D1_DATABASE_ID` | Dashboard → D1 → `jishiben-db` 的 Database ID；也可执行 `npx wrangler d1 list` |
 
 配置完成后，每次 `git push` 都会自动重新部署 Worker；也可以在 Actions 页面手动 **Run workflow**。**未配置这三项时工作流会安全跳过**（显示成功并给出提示），不会报错，fork 出去的仓库默认不会误部署。
 

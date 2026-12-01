@@ -22,8 +22,5 @@
   ],
   "vars": {
     "MAX_FILE_SIZE": "20"
-  },
-  "build": {
-    "command": "npm run build:web"
   }
 }
