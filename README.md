@@ -31,37 +31,12 @@
 不需要服务器，也不需要装任何工具。
 
 1. 点击页面顶部的 **Deploy to Cloudflare** 按钮，登录 Cloudflare 账号
-2. 在配置页确认仓库名、Worker 名称，Cloudflare 会**自动创建**所需的 D1 数据库和 R2 存储桶并绑定好
+2. 在配置页确认仓库名、Worker 名称。**不需要自己先 Fork**：Cloudflare 会把本项目复制一份，作为新仓库创建到你的 GitHub 账号下（名字不能与你账号里已有的仓库重名），并**自动创建**所需的 D1 数据库和 R2 存储桶并绑定好
 3. 点击部署，等待 Workers Builds 完成构建（会自动安装前端依赖并生成静态资源）
 4. **部署完成后第一件事**：进入 Cloudflare Dashboard → 你的 Worker → **Settings → Variables and Secrets**，把 `SECRET_KEY` 改成自己的随机长串（可用 `openssl rand -hex 32` 生成），保存后 Worker 会自动重启
 5. 打开 `https://<你的worker名>.<账号子域>.workers.dev`，输入密钥即可使用
 
 > 未完成第 4 步时，应用会主动拒绝访问并提示先设置密钥，不会以弱口令对外开放。数据库表结构在首次请求时自动创建，无需手动执行迁移。
-
-### 提示「Cloudflare 目前无法创建 Git 仓库」
-
-这条报错来自 Cloudflare 在你自己的 GitHub 账号下**新建仓库**这一步（按钮会把模板克隆成一份新仓库），与项目代码和 Wrangler 配置无关。按顺序排查：
-
-1. **换一个仓库名**（最常见）。配置页里的仓库名默认与源仓库相同；如果你选中的 GitHub 账号下已经有同名仓库，GitHub 会拒绝创建。常见于两种情况：你本人就是源仓库的所有者（`agesky/jishiben` 已存在），或之前点过一次按钮留下了残留仓库。把新仓库名改成账号下不存在的名字，例如 `jishiben-app`，再试一次。
-   > 不要删除源仓库 `agesky/jishiben`，它是模板本身；要清理的是你自己账号下自动生成的那份副本。
-2. **重新授权 Cloudflare 的 GitHub App**。打开 <https://github.com/settings/installations>，找到 **Cloudflare Workers and Pages** → **Configure** 检查权限与仓库访问范围；必要时先 **Uninstall**，再回到 Cloudflare 重新授权一次（Cloudflare 曾为这个 App 增加过权限，旧授权不刷新会持续失败）。组织仓库还需在组织设置 → **Third-party access → GitHub Apps** 里刷新授权范围；启用了 SAML SSO 的账号要给这个 App 授权 SSO。
-3. **重试或稍后再试**。这是 Cloudflare 的通用兜底提示，也可能是平台侧临时故障：换个浏览器或无痕窗口、清理 Cloudflare 相关 cookie 后重试，过几小时再点，并可查看 <https://www.cloudflarestatus.com/>。
-
-**仍失败就绕开按钮**，也就是错误提示里说的「手动创建仓库并从现有仓库部署」：
-
-1. 在 GitHub 上 Fork 本仓库（或新建空仓库后把代码 push 进去）
-2. Cloudflare Dashboard → **Workers & Pages → Create → 连接 GitHub / 导入仓库**，选中它
-3. 构建命令填 `npm run build`，部署命令填 `npx wrangler deploy`
-4. 手动导入不会自动创建 D1 和 R2，需要自己建好并把 `database_id` 填进 `wrangler.jsonc`：
-
-   ```bash
-   npx wrangler d1 create jishiben-db          # 记下输出的 database_id
-   npx wrangler r2 bucket create jishiben-files
-   ```
-
-5. 部署后在 Worker 的 **Settings → Variables and Secrets** 里设置 `SECRET_KEY`
-
-也可以完全不用 Git 集成：本机执行下文的「手动部署 Workers 版」，或配置[仓库自带的 GitHub Actions 自动部署](#自动部署cicd)。
 
 ### 关于 `SECRET_KEY` 的变量类型
 
@@ -198,8 +173,8 @@ Workers 版直接在 Dashboard 的 **Settings → Domains & Routes** 添加自�
 
 ## 常见问题
 
-**一键部署时提示「无法创建 Git 仓库」怎么办？**
-先换一个配置页里的仓库名（不要与账号下已有仓库重名），再重新授权 Cloudflare 的 GitHub App。完整步骤和「从现有仓库导入」的替代做法，见上文「方式一」里的《提示「Cloudflare 目前无法创建 Git 仓库」》小节。
+**需要先 Fork 仓库才能部署吗？**
+不用。点一键部署按钮时，Cloudflare 会自己把项目复制成一份新仓库，建到你的 GitHub 账号下，之后你改的就是这份属于自己的副本。只有不用按钮、改为在 Cloudflare 里手动导入已有仓库，或者想二次开发时，才需要先 Fork。
 
 **忘记密钥怎么办？**
 密钥无法找回（设计如此）。Docker 版编辑 `.env` 换一个新密钥再 `docker compose up -d`；Workers 版在 Dashboard 的 Variables and Secrets 里改。数据都不受影响。
