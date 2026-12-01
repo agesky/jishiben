@@ -9,8 +9,9 @@
     "build:web": "npm ci --prefix web --no-audit --no-fund && npm run build --prefix web",
     "build:node": "npm ci --prefix web --no-audit --no-fund && npm ci --prefix server --no-audit --no-fund && npm run build --prefix web && npm run build --prefix server",
     "start": "npm run start --prefix server",
+    "deploy": "wrangler deploy --keep-vars",
     "dev:cf": "npm run build:web && wrangler dev",
-    "deploy:cf": "npm run build:web && wrangler deploy",
+    "deploy:cf": "npm run build:web && wrangler deploy --keep-vars",
     "install:all": "npm install --prefix server && npm install --prefix web"
   },
   "dependencies": {
@@ -23,7 +24,7 @@
   "cloudflare": {
     "bindings": {
       "SECRET_KEY": {
-        "description": "访问密钥。部署完成后请在 Cloudflare Dashboard → Settings → Variables and Secrets 把 SECRET_KEY 改成自己的随机长串（可用 `openssl rand -hex 32` 生成）；保持默认值 CHANGE_ME 时应用会拒绝访问。"
+        "description": "访问密钥，一键部署时默认创建为 **密钥 (Secret)** 类型；手动改成 **文本 (Text)** 类型应用同样可以正常运行。部署后请务必改成自己的随机长串（可用 `openssl rand -hex 32` 生成）；保持示例占位值时应用会拒绝访问。"
       }
     }
   },

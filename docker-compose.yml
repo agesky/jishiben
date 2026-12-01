@@ -13,9 +13,9 @@ services:
       # 必填：没有设置 SECRET_KEY 会直接报错退出，避免弱口令上线
       - SECRET_KEY=${SECRET_KEY:?请在 .env 中设置 SECRET_KEY}
       - PORT=3001
-      - MAX_FILE_SIZE=${MAX_FILE_SIZE:-20971520}
+      - MAX_FILE_SIZE=${MAX_FILE_SIZE:-20}
     volumes:
-      # 持久化笔记数据库与上传文件；容器内路径固定为 /app/data
+      # 持久化便签数据库与上传文件；容器内路径固定为 /app/data
       - ${DATA_DIR:-./data}:/app/data
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health',{headers:{Authorization:'Bearer '+process.env.SECRET_KEY}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]

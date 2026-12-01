@@ -54,6 +54,8 @@ function Workspace({ onLock }: { onLock: () => void }) {
     sync,
     listLoading,
     toast,
+    searchQuery,
+    setSearchQuery,
     selectNote,
     updateDraft,
     newNote,
@@ -69,6 +71,8 @@ function Workspace({ onLock }: { onLock: () => void }) {
             notes={notes}
             activeId={activeId}
             loading={listLoading}
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
             onSelect={selectNote}
             onNew={newNote}
             onDelete={removeNote}

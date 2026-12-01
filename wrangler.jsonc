@@ -22,8 +22,7 @@
     }
   ],
   "vars": {
-    "SECRET_KEY": "CHANGE_ME",
-    "MAX_FILE_SIZE": "20971520"
+    "MAX_FILE_SIZE": "20"
   },
   "build": {
     "command": "npm run build:web"

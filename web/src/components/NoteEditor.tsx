@@ -15,7 +15,7 @@ export function NoteEditor({ note, sync, onChange }: Props) {
   const [preview, setPreview] = useState(false);
 
   if (!note) {
-    return <div className="editor-empty">选择或新建一条笔记开始记录</div>;
+    return <div className="editor-empty">选择或新建一条便签开始记录</div>;
   }
 
   return (

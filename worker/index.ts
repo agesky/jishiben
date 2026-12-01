@@ -6,8 +6,10 @@ import { Hono } from 'hono';
 export interface Env {
   DB: D1Database;
   FILES: R2Bucket;
-  SECRET_KEY?: string;
-  MAX_FILE_SIZE?: string;
+  /** Cloudflare 的「密钥 / Secret」与「文本 / Text」两种变量类型都支持。
+   *  Text 类型若被填成纯数字等值，env 中可能不是字符串，故统一用 String() 转换后再使用。 */
+  SECRET_KEY?: unknown;
+  MAX_FILE_SIZE?: unknown;
 }
 
 interface NoteRow {
@@ -29,8 +31,20 @@ interface FileRow {
   created_at: number;
 }
 
-/* 未修改的占位密钥，视为"未配置"，应用锁定直到部署者设置真实密钥 */
-const PLACEHOLDER_KEYS = new Set(['', 'change_me', 'changeme', 'please-change-me', 'change-me']);
+/* 未修改的占位密钥（或明显是示例值），视为"未配置"，应用锁定直到部署者设置真实密钥。
+ * 用前缀匹配，覆盖 CHANGE_ME / change-me-to-... 等各种占位写法。 */
+function isPlaceholder(secret: string): boolean {
+  const s = secret.trim().toLowerCase();
+  return !s || /^(change[-_]?me|please[-_]?change[-_]?me|your[-_]?secret|replace[-_]?me)/.test(s);
+}
+
+/** 单个上传文件大小上限，单位 MB（变量 MAX_FILE_SIZE，默认 20）。
+ *  数值 <= 1024 视为 MB；更大的数值按「字节」解释，兼容旧版以字节为单位的配置。 */
+function parseMaxFileSize(raw: string): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 20 * 1024 * 1024;
+  return Math.floor(n <= 1024 ? n * 1024 * 1024 : n);
+}
 
 /* ------------------------------------------------------------------ */
 /* 工具                                                                 */
@@ -89,7 +103,9 @@ function ensureSchema(db: D1Database): Promise<void> {
 /* ------------------------------------------------------------------ */
 const app = new Hono<{ Bindings: Env }>();
 
-/** 统一鉴权中间件：Authorization: Bearer <key>，文件读取兼容 ?token= */
+/** 统一鉴权中间件：Authorization: Bearer <key>，文件读取兼容 ?token=
+ *  SECRET_KEY 无论配置为 Secret（密钥）还是 Text（文本）类型，env 中都可读取为字符串，
+ *  这里统一转成字符串处理，避免 Text 类型被解析成 JSON 数字时报错。 */
 app.use('/api/*', async (c, next) => {
   try {
     await ensureSchema(c.env.DB);
@@ -98,8 +114,8 @@ app.use('/api/*', async (c, next) => {
     return c.json({ error: 'DB_INIT_FAILED', message: '数据库初始化失败，请稍后重试' }, 500);
   }
 
-  const secret = (c.env.SECRET_KEY ?? '').trim();
-  if (PLACEHOLDER_KEYS.has(secret.toLowerCase())) {
+  const secret = String(c.env.SECRET_KEY ?? '').trim();
+  if (isPlaceholder(secret)) {
     return c.json(
       { error: 'NOT_CONFIGURED', message: '应用还未配置访问密钥，请在 Cloudflare Dashboard 中修改 SECRET_KEY' },
       503
@@ -117,17 +133,24 @@ app.use('/api/*', async (c, next) => {
 /* ---------- 健康检查：前端用它校验密钥 ---------- */
 app.get('/api/health', (c) => c.json({ ok: true, serverTime: Date.now() }));
 
-/* ---------- 笔记 CRUD ---------- */
+/* ---------- 便签 CRUD ---------- */
 app.get('/api/notes', async (c) => {
-  const { results } = await c.env.DB.prepare(
-    'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes ORDER BY updated_at DESC'
-  ).all();
+  const q = (c.req.query('q') ?? '').trim();
+  const base =
+    'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes';
+  // 用 instr() 做字面量匹配，避免 LIKE 通配符被当作搜索语法；lower() 让英文不区分大小写
+  const stmt = q
+    ? c.env.DB.prepare(
+        `${base} WHERE instr(lower(title), lower(?)) > 0 OR instr(lower(content), lower(?)) > 0 ORDER BY updated_at DESC`
+      ).bind(q, q)
+    : c.env.DB.prepare(`${base} ORDER BY updated_at DESC`);
+  const { results } = await stmt.all();
   return c.json({ notes: results });
 });
 
 app.get('/api/notes/:id', async (c) => {
   const note = await c.env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(c.req.param('id')).first<NoteRow>();
-  if (!note) return c.json({ error: 'NOT_FOUND', message: '笔记不存在' }, 404);
+  if (!note) return c.json({ error: 'NOT_FOUND', message: '便签不存在' }, 404);
   return c.json({ note });
 });
 
@@ -150,13 +173,13 @@ app.post('/api/notes', async (c) => {
 app.put('/api/notes/:id', async (c) => {
   const id = c.req.param('id');
   const existing = await c.env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first<NoteRow>();
-  if (!existing) return c.json({ error: 'NOT_FOUND', message: '笔记不存在' }, 404);
+  if (!existing) return c.json({ error: 'NOT_FOUND', message: '便签不存在' }, 404);
 
   const body: any = await c.req.json().catch(() => ({}));
   const force = body?.force === true;
   const clientVersion = Number(body?.version);
   if (!force && Number.isFinite(clientVersion) && clientVersion !== existing.version) {
-    return c.json({ error: 'VERSION_CONFLICT', message: '该笔记已在其他设备更新', note: existing }, 409);
+    return c.json({ error: 'VERSION_CONFLICT', message: '该便签已在其他设备更新', note: existing }, 409);
   }
 
   const title = typeof body?.title === 'string' ? body.title : existing.title;
@@ -179,7 +202,7 @@ app.delete('/api/notes/:id', async (c) => {
   for (const f of results) await c.env.FILES.delete(f.stored_name);
   await c.env.DB.prepare('DELETE FROM files WHERE note_id = ?').bind(id).run();
   const r = await c.env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run();
-  if ((r.meta.changes ?? 0) === 0) return c.json({ error: 'NOT_FOUND', message: '笔记不存在' }, 404);
+  if ((r.meta.changes ?? 0) === 0) return c.json({ error: 'NOT_FOUND', message: '便签不存在' }, 404);
   return c.json({ ok: true });
 });
 
@@ -190,7 +213,7 @@ app.post('/api/files', async (c) => {
   if (!(file instanceof File)) {
     return c.json({ error: 'NO_FILE', message: '没有收到文件' }, 400);
   }
-  const maxSize = Number(c.env.MAX_FILE_SIZE || 20 * 1024 * 1024);
+  const maxSize = parseMaxFileSize(String(c.env.MAX_FILE_SIZE ?? ''));
   if (file.size > maxSize) {
     return c.json({ error: 'TOO_LARGE', message: `文件超过大小限制 (${Math.round(maxSize / 1024 / 1024)}MB)` }, 413);
   }

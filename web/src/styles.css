@@ -98,12 +98,34 @@ button { cursor: pointer; }
 .sidebar { width: 300px; flex: none; border-right: 1px solid var(--border); background: var(--surface); }
 .editor-area { flex: 1; min-width: 0; background: var(--surface); }
 
-/* ---------- 笔记列表 ---------- */
+/* ---------- 便签列表 ---------- */
 .note-list { height: 100%; display: flex; flex-direction: column; }
 .note-list-head {
   height: 48px; flex: none; display: flex; align-items: center; justify-content: space-between;
   padding: 0 16px; font-size: 13px; color: var(--text-soft); border-bottom: 1px solid var(--border);
 }
+.note-search {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  margin: 10px 12px 4px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.note-search:focus-within {
+  border-color: var(--primary); background: var(--surface);
+  box-shadow: 0 0 0 3px rgba(51, 112, 255, 0.12);
+}
+.note-search-icon { font-size: 12px; line-height: 1; opacity: 0.55; }
+.note-search-input {
+  flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+  padding: 8px 0; font-size: 13px; color: var(--text);
+}
+.note-search-input::placeholder { color: var(--text-faint); }
+.note-search-input::-webkit-search-cancel-button { display: none; }
+.note-search-clear {
+  border: none; background: transparent; color: var(--text-faint);
+  font-size: 18px; line-height: 1; padding: 0 2px;
+}
+.note-search-clear:hover { color: var(--primary); }
 .note-list-scroll { flex: 1; overflow-y: auto; }
 .note-list-empty {
   padding: 40px 20px; text-align: center; color: var(--text-faint); display: grid; gap: 12px; justify-items: center;

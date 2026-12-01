@@ -1,4 +1,4 @@
-import express, { type Request, type Response } from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
 import cors from 'cors';
 import multer from 'multer';
 import crypto from 'node:crypto';
@@ -26,23 +26,31 @@ app.get('/api/health', requireAuth, (_req: Request, res: Response) => {
 });
 
 /* ------------------------------------------------------------------ */
-/* 笔记 CRUD                                                            */
+/* 便签 CRUD                                                            */
 /* ------------------------------------------------------------------ */
 
-// 列表：只返回元数据，不含正文，减小体积
-app.get('/api/notes', requireAuth, (_req: Request, res: Response) => {
-  const rows = db
-    .prepare(
-      'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes ORDER BY updated_at DESC'
-    )
-    .all() as Array<Omit<NoteRow, 'content'> & { excerpt: string }>;
+// 列表：只返回元数据，不含正文，减小体积；带 q 时按标题 + 全文检索
+app.get('/api/notes', requireAuth, (req: Request, res: Response) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const base =
+    'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes';
+  // 用 instr() 做字面量匹配，避免 LIKE 通配符被当作搜索语法；lower() 让英文不区分大小写
+  const rows = (q
+    ? db
+        .prepare(
+          `${base} WHERE instr(lower(title), lower(?)) > 0 OR instr(lower(content), lower(?)) > 0 ORDER BY updated_at DESC`
+        )
+        .all(q, q)
+    : db.prepare(`${base} ORDER BY updated_at DESC`).all()) as Array<
+    Omit<NoteRow, 'content'> & { excerpt: string }
+  >;
   res.json({ notes: rows });
 });
 
 // 单条：含正文
 app.get('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
   const row = db.prepare('SELECT * FROM notes WHERE id = ?').get(req.params.id) as NoteRow | undefined;
-  if (!row) return res.status(404).json({ error: 'NOT_FOUND', message: '笔记不存在' });
+  if (!row) return res.status(404).json({ error: 'NOT_FOUND', message: '便签不存在' });
   res.json({ note: row });
 });
 
@@ -68,14 +76,14 @@ app.post('/api/notes', requireAuth, (req: Request, res: Response) => {
 // 更新（带 version 乐观锁，冲突返回 409）
 app.put('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
   const existing = db.prepare('SELECT * FROM notes WHERE id = ?').get(req.params.id) as NoteRow | undefined;
-  if (!existing) return res.status(404).json({ error: 'NOT_FOUND', message: '笔记不存在' });
+  if (!existing) return res.status(404).json({ error: 'NOT_FOUND', message: '便签不存在' });
 
   const clientVersion = Number(req.body?.version);
   const force = req.body?.force === true;
   if (!force && Number.isFinite(clientVersion) && clientVersion !== existing.version) {
     return res.status(409).json({
       error: 'VERSION_CONFLICT',
-      message: '该笔记已在其他设备更新',
+      message: '该便签已在其他设备更新',
       note: existing,
     });
   }
@@ -108,7 +116,7 @@ app.delete('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
   }
   db.prepare('DELETE FROM files WHERE note_id = ?').run(req.params.id);
   const result = db.prepare('DELETE FROM notes WHERE id = ?').run(req.params.id);
-  if (result.changes === 0) return res.status(404).json({ error: 'NOT_FOUND', message: '笔记不存在' });
+  if (result.changes === 0) return res.status(404).json({ error: 'NOT_FOUND', message: '便签不存在' });
   res.json({ ok: true });
 });
 
@@ -192,6 +200,17 @@ app.delete('/api/files/:id', requireAuth, (req: Request, res: Response) => {
   }
   db.prepare('DELETE FROM files WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
+});
+
+// multer 的 LIMIT_FILE_SIZE 错误统一转成 413，与 Workers 版行为一致
+app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
+  if (err?.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({
+      error: 'TOO_LARGE',
+      message: `文件超过大小限制 (${Math.round(MAX_FILE_SIZE / 1024 / 1024)}MB)`,
+    });
+  }
+  return next(err);
 });
 
 /* ------------------------------------------------------------------ */

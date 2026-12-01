@@ -16,6 +16,8 @@
 - **随写随存**：停止输入后自动保存，顶部实时显示同步状态
 - **多设备同步**：手机、电脑打开同一网址即可使用；另一台设备的改动会自动合并，不会互相覆盖
 - **多条便签**：新建、切换、删除，列表带摘要预览
+- **关键字搜索**：按标题或正文内容实时检索，支持中英文
+- **默认标题**：新建便签自动以「年-月-日 时:分」作为标题，随时可手动修改；列表底部显示「更新于: 年-月-日 时:分」
 - **Markdown**：编辑 / 预览一键切换
 - **图片与附件**：截图直接粘贴、文件拖入即上传
 - **私密访问**：单密钥解锁，只有知道密钥的人能用
@@ -31,10 +33,23 @@
 1. 点击页面顶部的 **Deploy to Cloudflare** 按钮，登录 Cloudflare 账号
 2. 在配置页确认仓库名、Worker 名称，Cloudflare 会**自动创建**所需的 D1 数据库和 R2 存储桶并绑定好
 3. 点击部署，等待 Workers Builds 完成构建（会自动安装前端依赖并生成静态资源）
-4. **部署完成后第一件事**：进入 Cloudflare Dashboard → 你的 Worker → **Settings → Variables and Secrets**，把 `SECRET_KEY` 从默认值 `CHANGE_ME` 改成自己的随机长串（可用 `openssl rand -hex 32` 生成），保存后 Worker 会自动重启
+4. **部署完成后第一件事**：进入 Cloudflare Dashboard → 你的 Worker → **Settings → Variables and Secrets**，把 `SECRET_KEY` 改成自己的随机长串（可用 `openssl rand -hex 32` 生成），保存后 Worker 会自动重启
 5. 打开 `https://<你的worker名>.<账号子域>.workers.dev`，输入密钥即可使用
 
 > 未完成第 4 步时，应用会主动拒绝访问并提示先设置密钥，不会以弱口令对外开放。数据库表结构在首次请求时自动创建，无需手动执行迁移。
+
+### 关于 `SECRET_KEY` 的变量类型
+
+一键部署默认把 `SECRET_KEY` 创建为**密钥（Secret，加密）**类型，这是推荐做法。如果你在 Dashboard 里手动把它改成**文本（Text，明文）**类型，应用同样能接受并正常运行——两种类型在 Worker 里都按字符串读取。
+
+> 建议保持「密钥」类型，值不会在 Dashboard 和 Wrangler 中以明文显示。
+
+### Cloudflare 版变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `SECRET_KEY` | 示例占位值（**必须修改**） | 访问密钥，在 Dashboard 的 Variables and Secrets 里设置，密钥 / 文本类型均可 |
+| `MAX_FILE_SIZE` | `20` | 单个上传文件大小上限，**单位 M（MB）**；例如填 `50` 表示 50MB。改 `wrangler.jsonc` 里的 `vars` 后重新部署生效 |
 
 **手动部署 Workers 版**（不想用按钮时）：
 
@@ -42,13 +57,14 @@
 git clone https://github.com/agesky/jishiben.git && cd jishiben
 npx wrangler d1 create jishiben-db          # 记下输出的 database_id
 npx wrangler r2 bucket create jishiben-files
-# 把 database_id 填进 wrangler.jsonc；同时把 vars.SECRET_KEY 改成自己的密钥
+# 把 database_id 填进 wrangler.jsonc
+npx wrangler secret put SECRET_KEY          # 按提示输入自己的密钥
 npm run deploy:cf
 ```
 
-> 公开仓库请勿提交真实密钥；也可以部署后用 `npx wrangler secret put SECRET_KEY` 写入（此时需删掉 `wrangler.jsonc` 中同名的 `vars` 项）。
+> `npm run deploy:cf` 带有 `--keep-vars`，会保留你在 Dashboard 里设置的密钥，不会把它重置。密钥不写进配置文件，公开仓库也安全。
 
-**免费额度**：Cloudflare 免费方案包含 D1 与 R2 的日常用量，个人使用通常足够；上传大小默认上限 20MB（可在变量 `MAX_FILE_SIZE` 调整，单位字节）。
+**免费额度**：Cloudflare 免费方案包含 D1 与 R2 的日常用量，个人使用通常足够。
 
 ---
 
@@ -83,10 +99,42 @@ docker compose up -d
 | `SECRET_KEY` | 无（**必填**） | 访问密钥，忘了只能改文件重启 |
 | `PORT` | `3001` | 对外端口 |
 | `DATA_DIR` | `./data` | 数据目录（数据库 + 上传文件） |
-| `MAX_FILE_SIZE` | `20971520`（20MB） | 单个上传文件大小上限（字节） |
+| `MAX_FILE_SIZE` | `20` | 单个上传文件大小上限，**单位 M（MB）** |
 | `IMAGE` | `ghcr.io/agesky/jishiben:latest` | 镜像地址，一般不用改 |
 
 没设置 `SECRET_KEY` 时启动会直接报错退出，这是刻意设计，避免带弱口令上线。镜像由仓库自带的 GitHub Actions 自动构建（支持 amd64 / arm64），无需本地构建。
+
+> 两种部署方式的 `MAX_FILE_SIZE` 单位一致，都是 **M（MB）**。
+
+---
+
+## 自动部署（CI/CD）
+
+仓库自带两条 GitHub Actions 工作流，`push` 到 `main` 会自动执行：
+
+| 工作流 | 作用 | 是否需要额外配置 |
+|--------|------|------------------|
+| `docker-publish.yml` | 构建 Docker 镜像并推送到 GHCR（amd64 / arm64），打 `v1.0.0` 标签还会生成版本号镜像 | 仅需开启 Workflow permissions 的 **Read and write** |
+| `cloudflare-deploy.yml` | 构建前端并 `wrangler deploy` 到你自己的 Cloudflare 账号 | 需配置下面 3 个仓库 Secrets |
+
+### 开启 Cloudflare 自动部署
+
+在仓库 **Settings → Secrets and variables → Actions → New repository secret** 添加：
+
+| Secret | 获取方式 |
+|--------|----------|
+| `CLOUDFLARE_API_TOKEN` | Cloudflare Dashboard → My Profile → API Tokens → Create Token，选 **Edit Cloudflare Workers** 模板，Account Resources 限定自己的账号 |
+| `CLOUDFLARE_ACCOUNT_ID` | Dashboard 右侧栏的 Account ID，或执行 `npx wrangler whoami` |
+| `CLOUDFLARE_D1_DATABASE_ID` | Dashboard → D1 → `jishiben-db` 的 Database ID；也可执行 `npx wrangler d1 list`。一键部署生成的那个克隆仓库里，`wrangler.jsonc` 已被回填了真实 ID，可直接复制 |
+
+配置完成后，每次 `git push` 都会自动重新部署 Worker；也可以在 Actions 页面手动 **Run workflow**。**未配置这三项时工作流会安全跳过**（显示成功并给出提示），不会报错，fork 出去的仓库默认不会误部署。
+
+两个细节：
+
+- 部署命令带 `--keep-vars`，你在 Cloudflare Dashboard 里设置的 `SECRET_KEY`（密钥或文本类型）**不会被自动部署覆盖或重置**，密钥也无需交给 GitHub。
+- 仓库里的 `wrangler.jsonc` 使用全零占位的 `database_id`（一键部署按钮要求如此），自动部署时会用上面的 Secret 替换成真实 ID，不会改动仓库文件。
+
+> 若你的 Worker 名称不是 `jishiben`，请同步修改 `wrangler.jsonc` 里的 `name`，否则会部署成一个新 Worker。
 
 ---
 
@@ -98,19 +146,18 @@ docker compose up -d
 # Docker 版
 docker compose pull && docker compose up -d
 
-# Workers 版：在用按钮部署时生成的那个仓库里 git push，Workers Builds 会自动重新构建；
-# 或手动执行 npm run deploy:cf
+# Workers 版：git push 后自动部署；或在按钮生成的仓库里 push，Workers Builds 自动重新构建
 ```
 
 **数据备份**
 
-Docker 版的所有笔记和上传文件都在 `DATA_DIR` 指向的目录里，打包即可：
+Docker 版的所有便签和上传文件都在 `DATA_DIR` 指向的目录里，打包即可：
 
 ```bash
 tar -czf jishiben-backup-$(date +%F).tar.gz data/
 ```
 
-恢复时把 `data/` 放回原目录再启动即可，升级、重建容器都不会丢数据。Workers 版可用 `npx wrangler d1 export jishiben-db --remote --output backup.sql` 导出笔记数据。
+恢复时把 `data/` 放回原目录再启动即可，升级、重建容器都不会丢数据。Workers 版可用 `npx wrangler d1 export jishiben-db --remote --output backup.sql` 导出便签数据。
 
 **绑定域名 + HTTPS**（可选）
 
@@ -129,14 +176,17 @@ Workers 版直接在 Dashboard 的 **Settings → Domains & Routes** 添加自�
 **忘记密钥怎么办？**
 密钥无法找回（设计如此）。Docker 版编辑 `.env` 换一个新密钥再 `docker compose up -d`；Workers 版在 Dashboard 的 Variables and Secrets 里改。数据都不受影响。
 
+**`SECRET_KEY` 该用「密钥」还是「文本」类型？**
+推荐「密钥（Secret）」，值会被加密隐藏。手动改成「文本（Text）」也能正常运行，只是值在 Dashboard 里可见。自动部署对两种类型都不会覆盖。
+
 **可以多人一起用吗？**
 目前是单密钥设计，知道密钥的人共用同一份数据，适合个人或互相信任的小圈子。各自部署一套实例即可实现隔离，密钥、端口、数据都互不相干。
 
 **数据存在哪里？**
-Docker 版全部在自己的服务器：笔记在 SQLite，图片/附件是普通文件，都在 `data/`。Workers 版在自己的 Cloudflare 账号：笔记在 D1，文件在 R2，不会经过项目作者。
+Docker 版全部在自己的服务器：便签在 SQLite，图片/附件是普通文件，都在 `data/`。Workers 版在自己的 Cloudflare 账号：便签在 D1，文件在 R2，不会经过项目作者。
 
 **两种部署的数据能互通吗？**
-不能直接互通，两者是独立的存储。如需迁移，用 API 导出笔记再导入即可。
+不能直接互通，两者是独立的存储。如需迁移，用 API 导出便签再导入即可。
 
 ---
 
@@ -158,7 +208,7 @@ npm run dev               # 前端 http://localhost:5173，后端 3001
 | `npm run build:node` | 构建 Docker / Node 版（含前后端） |
 | `npm run build` | 只构建前端静态资源，会自行安装 `web/` 依赖——Workers Builds 用的就是这条 |
 | `npm run dev:cf` | 本地运行 Workers 版（需先在 `.dev.vars` 里设置 `SECRET_KEY`） |
-| `npm run deploy:cf` | 手动部署 Workers 版 |
+| `npm run deploy:cf` | 手动部署 Workers 版（带 `--keep-vars`，保留 Dashboard 密钥） |
 
 本地调试 Workers 版前，先创建密钥文件（该文件已被 `.gitignore` 排除，不会提交）：
 
@@ -166,13 +216,14 @@ npm run dev               # 前端 http://localhost:5173，后端 3001
 echo "SECRET_KEY=你的测试密钥" > .dev.vars
 ```
 
-目录结构：`web/` 前端，`server/` Node 版后端，`worker/` Workers 版后端，`wrangler.jsonc` 为 Workers 配置。
+目录结构：`web/` 前端，`server/` Node 版后端，`worker/` Workers 版后端，`wrangler.jsonc` 为 Workers 配置，`.github/workflows/` 为两条自动部署工作流。
 
-想基于它做自己的版本？Fork 之后即可复用仓库自带的 GitHub Actions 工作流（`.github/workflows/docker-publish.yml`）：
+想基于它做自己的版本？Fork 之后即可复用仓库自带的工作流：
 
 1. 在仓库设置中开启 **Settings → Actions → General → Workflow permissions → Read and write**
 2. push 到 `main` 自动构建并推送 `ghcr.io/你的用户名/仓库名:latest`（镜像名自动取仓库名，无需改配置）；push `v1.0.0` 形式的标签会额外生成版本号镜像
-3. 若仓库为私有，GHCR 镜像默认私有，服务器拉取前需用 PAT（`read:packages` 权限）执行 `docker login ghcr.io`
+3. 想同时自动部署到自己的 Cloudflare，按上文「自动部署」配置 3 个 Secrets 即可
+4. 若仓库为私有，GHCR 镜像默认私有，服务器拉取前需用 PAT（`read:packages` 权限）执行 `docker login ghcr.io`
 
 一键部署按钮同样适用于 fork 出来的公开仓库，把 README 里的按钮链接换成自己的仓库地址即可。
 
@@ -184,11 +235,11 @@ echo "SECRET_KEY=你的测试密钥" > .dev.vars
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/notes` | 笔记列表（含摘要） |
-| GET | `/api/notes/:id` | 单条笔记正文 |
-| POST | `/api/notes` | 新建笔记 |
+| GET | `/api/notes` | 便签列表（含摘要）；可用 `?q=关键字` 按标题 + 全文检索 |
+| GET | `/api/notes/:id` | 单条便签正文 |
+| POST | `/api/notes` | 新建便签 |
 | PUT | `/api/notes/:id` | 更新（带 version 乐观锁，可 `force: true` 覆盖） |
-| DELETE | `/api/notes/:id` | 删除笔记及关联文件 |
+| DELETE | `/api/notes/:id` | 删除便签及关联文件 |
 | POST | `/api/files` | 上传文件（multipart，字段 `file`） |
 | GET | `/api/files/:id?token=` | 读取文件 |
 | DELETE | `/api/files/:id` | 删除文件 |

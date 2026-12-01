@@ -1,4 +1,5 @@
 import type { Note, NoteMeta, UploadedFile } from './types';
+import { formatLocalDateTime } from './utils/format';
 
 const SECRET_KEY = 'cloud-notes:secret';
 
@@ -41,8 +42,11 @@ export const api = {
     return res.ok;
   },
 
-  async listNotes(): Promise<NoteMeta[]> {
-    const res = await fetch('/api/notes', { headers: authHeaders() });
+  /** 列表：传入关键字时由后端按标题 + 全文检索 */
+  async listNotes(query?: string): Promise<NoteMeta[]> {
+    const q = query?.trim();
+    const url = q ? `/api/notes?q=${encodeURIComponent(q)}` : '/api/notes';
+    const res = await fetch(url, { headers: authHeaders() });
     const body = await handle(res);
     return body.notes;
   },
@@ -53,11 +57,12 @@ export const api = {
     return body.note;
   },
 
+  /** 新建便签：标题默认为当前日期时间，之后可手动修改 */
   async createNote(): Promise<Note> {
     const res = await fetch('/api/notes', {
       method: 'POST',
       headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: '', content: '' }),
+      body: JSON.stringify({ title: formatLocalDateTime(), content: '' }),
     });
     const body = await handle(res);
     return body.note;
@@ -65,7 +70,7 @@ export const api = {
 
   async updateNote(
     id: string,
-    payload: { title: string; content: string; version: number }
+    payload: { title: string; content: string; version: number; force?: boolean }
   ): Promise<Note> {
     const res = await fetch(`/api/notes/${encodeURIComponent(id)}`, {
       method: 'PUT',

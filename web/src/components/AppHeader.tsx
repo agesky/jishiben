@@ -27,7 +27,7 @@ export function AppHeader({ sync, onNew, onLock }: Props) {
           {syncLabel[sync]}
         </span>
         <button className="btn btn-primary" onClick={onNew}>
-          ＋ 新建笔记
+          ＋ 新建便签
         </button>
         <button className="btn btn-ghost" onClick={onLock} title="锁定">
           锁定

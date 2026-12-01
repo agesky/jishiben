@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { Note, NoteMeta, SyncState } from '../types';
 
-const SAVE_DELAY = 800; // 防抖时长（毫秒）
+const SAVE_DELAY = 800; // 编辑防抖时长（毫秒）
+const SEARCH_DELAY = 300; // 搜索防抖时长（毫秒）
 
 export function useNotes() {
   const [notes, setNotes] = useState<NoteMeta[]>([]);
@@ -11,23 +12,30 @@ export function useNotes() {
   const [sync, setSync] = useState<SyncState>('idle');
   const [listLoading, setListLoading] = useState(true);
   const [toast, setToast] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const saveTimer = useRef<number | null>(null);
   const draftRef = useRef<{ title: string; content: string; version: number } | null>(null);
   const activeIdRef = useRef<string | null>(null);
+  const queryRef = useRef('');
 
   useEffect(() => {
     activeIdRef.current = activeId;
   }, [activeId]);
+
+  useEffect(() => {
+    queryRef.current = searchQuery;
+  }, [searchQuery]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(''), 3000);
   }, []);
 
+  /** 拉取列表：始终带上当前搜索关键字，保证定时同步、增删后结果一致 */
   const refreshList = useCallback(async () => {
     try {
-      const list = await api.listNotes();
+      const list = await api.listNotes(queryRef.current);
       setNotes(list);
       return list;
     } catch {
@@ -54,7 +62,15 @@ export function useNotes() {
     return () => window.clearInterval(timer);
   }, [refreshList]);
 
-  // 切换笔记：拉取完整正文
+  // 关键字搜索：输入停顿后向后端查询
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      refreshList();
+    }, SEARCH_DELAY);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, refreshList]);
+
+  // 切换便签：拉取完整正文
   useEffect(() => {
     if (!activeId) return;
     let cancelled = false;
@@ -66,7 +82,7 @@ export function useNotes() {
         setSync('saved');
       })
       .catch(() => {
-        if (!cancelled) showToast('加载笔记失败');
+        if (!cancelled) showToast('加载便签失败');
       });
     return () => {
       cancelled = true;
@@ -126,7 +142,7 @@ export function useNotes() {
 
   const removeNote = useCallback(
     async (id: string) => {
-      if (!window.confirm('确定要删除这条笔记吗？此操作不可恢复。')) return;
+      if (!window.confirm('确定要删除这条便签吗？此操作不可恢复。')) return;
       await api.deleteNote(id);
       showToast('已删除');
       const list = await refreshList();
@@ -149,6 +165,8 @@ export function useNotes() {
     sync,
     listLoading,
     toast,
+    searchQuery,
+    setSearchQuery,
     selectNote: setActiveId,
     updateDraft,
     newNote,

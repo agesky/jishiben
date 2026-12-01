@@ -11,7 +11,7 @@ export function EditorHeader({ title, onTitleChange, preview, onTogglePreview }:
     <div className="editor-header">
       <input
         className="editor-title"
-        placeholder="无标题"
+        placeholder="输入标题"
         value={title}
         onChange={(e) => onTitleChange(e.target.value)}
       />
