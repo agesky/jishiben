@@ -49,7 +49,7 @@ jobs:
       - name: 安装依赖并构建前端静态资源
         run: npm ci && npm run build
 
-      # 仓库里的 wrangler.jsonc 使用全零占位 database_id（一键部署按钮要求如此），
+      # 仓库里的 wrangler.jsonc 不写死 database_id（首次部署由 Wrangler 自动创建 D1），
       # 自动部署时替换成账号里真实 D1 数据库的 ID。
       - name: 注入真实 D1 database_id
         env:

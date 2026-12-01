@@ -55,14 +55,11 @@
 
 ```bash
 git clone https://github.com/agesky/jishiben.git && cd jishiben
-npx wrangler d1 create jishiben-db          # 记下输出的 database_id
-npx wrangler r2 bucket create jishiben-files
-# 把 database_id 填进 wrangler.jsonc
 npx wrangler secret put SECRET_KEY          # 按提示输入自己的密钥
 npm run deploy:cf
 ```
 
-> `npm run deploy:cf` 带有 `--keep-vars`，会保留你在 Dashboard 里设置的密钥，不会把它重置。密钥不写进配置文件，公开仓库也安全。
+> 首次部署时 Wrangler 会自动在你账号下创建 `jishiben-db`（D1）和 `jishiben-files`（R2）并完成绑定，不用手动建库或填 ID。`npm run deploy:cf` 带有 `--keep-vars`，会保留你在 Dashboard 里设置的密钥，不会把它重置；密钥不写进配置文件，公开仓库也安全。
 
 **免费额度**：Cloudflare 免费方案包含 D1 与 R2 的日常用量，个人使用通常足够。
 
@@ -132,7 +129,7 @@ docker compose up -d
 两个细节：
 
 - 部署命令带 `--keep-vars`，你在 Cloudflare Dashboard 里设置的 `SECRET_KEY`（密钥或文本类型）**不会被自动部署覆盖或重置**，密钥也无需交给 GitHub。
-- 仓库里的 `wrangler.jsonc` 使用全零占位的 `database_id`（一键部署按钮要求如此），自动部署时会用上面的 Secret 替换成真实 ID，不会改动仓库文件。
+- 仓库里的 `wrangler.jsonc` 不写死 `database_id`：首次部署由 Wrangler 自动创建 D1 并按名称绑定；自动部署时会临时注入 Secret 里的真实 ID，不会改动仓库文件。
 
 > 若你的 Worker 名称不是 `jishiben`，请同步修改 `wrangler.jsonc` 里的 `name`，否则会部署成一个新 Worker。
 
