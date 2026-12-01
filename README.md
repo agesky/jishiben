@@ -31,7 +31,7 @@
 不需要服务器，也不需要装任何工具。
 
 1. 点击页面顶部的 **Deploy to Cloudflare** 按钮，登录 Cloudflare 账号
-2. 在配置页确认仓库名、Worker 名称。**不需要自己先 Fork**：Cloudflare 会把本项目复制一份，作为新仓库创建到你的 GitHub 账号下（名字不能与你账号里已有的仓库重名），并**自动创建**所需的 D1 数据库和 R2 存储桶并绑定好
+2. 在配置页确认仓库名、Worker 名称，Cloudflare 会**自动创建**所需的 D1 数据库和 R2 存储桶并绑定好
 3. 点击部署，等待 Workers Builds 完成构建（会自动安装前端依赖并生成静态资源）
 4. **部署完成后第一件事**：进入 Cloudflare Dashboard → 你的 Worker → **Settings → Variables and Secrets**，把 `SECRET_KEY` 改成自己的随机长串（可用 `openssl rand -hex 32` 生成），保存后 Worker 会自动重启
 5. 打开 `https://<你的worker名>.<账号子域>.workers.dev`，输入密钥即可使用
@@ -172,9 +172,6 @@ Workers 版直接在 Dashboard 的 **Settings → Domains & Routes** 添加自�
 ---
 
 ## 常见问题
-
-**需要先 Fork 仓库才能部署吗？**
-不用。点一键部署按钮时，Cloudflare 会自己把项目复制成一份新仓库，建到你的 GitHub 账号下，之后你改的就是这份属于自己的副本。只有不用按钮、改为在 Cloudflare 里手动导入已有仓库，或者想二次开发时，才需要先 Fork。
 
 **忘记密钥怎么办？**
 密钥无法找回（设计如此）。Docker 版编辑 `.env` 换一个新密钥再 `docker compose up -d`；Workers 版在 Dashboard 的 Variables and Secrets 里改。数据都不受影响。
