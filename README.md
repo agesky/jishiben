@@ -107,12 +107,12 @@ docker compose up -d
 
 ## 自动部署（CI/CD）
 
-仓库自带两条 GitHub Actions 工作流，`push` 到 `main` 会自动执行：
+用一键部署按钮或在 Cloudflare 导入仓库后，Workers Builds 会在每次 push 时自动构建部署，**不需要配置任何 Secret**。下面是两条可选的 GitHub Actions 工作流，`push` 到 `main` 会执行：
 
 | 工作流 | 作用 | 是否需要额外配置 |
 |--------|------|------------------|
 | `docker-publish.yml` | 构建 Docker 镜像并推送到 GHCR（amd64 / arm64），打 `v1.0.0` 标签还会生成版本号镜像 | 仅需开启 Workflow permissions 的 **Read and write** |
-| `cloudflare-deploy.yml` | 构建前端并 `wrangler deploy` 到你自己的 Cloudflare 账号 | 需配置下面 3 个仓库 Secrets |
+| `cloudflare-deploy.yml` | 构建前端并 `wrangler deploy` 到你自己的 Cloudflare 账号 | 需配置下面 2 个仓库 Secrets |
 
 ### 开启 Cloudflare 自动部署
 
@@ -120,16 +120,15 @@ docker compose up -d
 
 | Secret | 获取方式 |
 |--------|----------|
-| `CLOUDFLARE_API_TOKEN` | Cloudflare Dashboard → My Profile → API Tokens → Create Token，选 **Edit Cloudflare Workers** 模板，Account Resources 限定自己的账号 |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare Dashboard → My Profile → API Tokens → Create Token，选 **Edit Cloudflare Workers** 模板并追加 **D1:Edit** 权限（首次部署要自动创建 D1），Account Resources 限定自己的账号 |
 | `CLOUDFLARE_ACCOUNT_ID` | Dashboard 右侧栏的 Account ID，或执行 `npx wrangler whoami` |
-| `CLOUDFLARE_D1_DATABASE_ID` | Dashboard → D1 → `jishiben-db` 的 Database ID；也可执行 `npx wrangler d1 list` |
 
-配置完成后，每次 `git push` 都会自动重新部署 Worker；也可以在 Actions 页面手动 **Run workflow**。**未配置这三项时工作流会安全跳过**（显示成功并给出提示），不会报错，fork 出去的仓库默认不会误部署。
+配置完成后，每次 `git push` 都会自动重新部署 Worker；也可以在 Actions 页面手动 **Run workflow**。**未配置这两项时工作流会安全跳过**（显示成功并给出提示），不会报错，fork 出去的仓库默认不会误部署。
 
 两个细节：
 
 - 部署命令带 `--keep-vars`，你在 Cloudflare Dashboard 里设置的 `SECRET_KEY`（密钥或文本类型）**不会被自动部署覆盖或重置**，密钥也无需交给 GitHub。
-- 仓库里的 `wrangler.jsonc` 不写死 `database_id`：首次部署由 Wrangler 自动创建 D1 并按名称绑定；自动部署时会临时注入 Secret 里的真实 ID，不会改动仓库文件。
+- 仓库里的 `wrangler.jsonc` 不写死 `database_id`：首次部署由 Wrangler 自动创建 D1 并按名称绑定，仓库里不需要存放任何账号相关的 ID。
 
 > 若你的 Worker 名称不是 `jishiben`，请同步修改 `wrangler.jsonc` 里的 `name`，否则会部署成一个新 Worker。
 
@@ -219,7 +218,7 @@ echo "SECRET_KEY=你的测试密钥" > .dev.vars
 
 1. 在仓库设置中开启 **Settings → Actions → General → Workflow permissions → Read and write**
 2. push 到 `main` 自动构建并推送 `ghcr.io/你的用户名/仓库名:latest`（镜像名自动取仓库名，无需改配置）；push `v1.0.0` 形式的标签会额外生成版本号镜像
-3. 想同时自动部署到自己的 Cloudflare，按上文「自动部署」配置 3 个 Secrets 即可
+3. 想同时自动部署到自己的 Cloudflare，按上文「自动部署」配置 2 个 Secrets 即可
 4. 若仓库为私有，GHCR 镜像默认私有，服务器拉取前需用 PAT（`read:packages` 权限）执行 `docker login ghcr.io`
 
 一键部署按钮同样适用于 fork 出来的公开仓库，把 README 里的按钮链接换成自己的仓库地址即可。

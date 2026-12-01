@@ -2,8 +2,8 @@ name: Deploy to Cloudflare Workers
 
 # 触发时机：代码推送到 main / master，或在 Actions 页面手动触发。
 # 与 docker-publish.yml 并列：项目有更新时，Docker 镜像自动构建、Workers 自动部署。
-# 需要在仓库 Secrets 中配置 CLOUDFLARE_API_TOKEN、CLOUDFLARE_ACCOUNT_ID、
-# CLOUDFLARE_D1_DATABASE_ID 三项；未配置时本工作流会安全跳过，不会报错。
+# 需要在仓库 Secrets 中配置 CLOUDFLARE_API_TOKEN、CLOUDFLARE_ACCOUNT_ID 两项；
+# 未配置时本工作流会安全跳过，不会报错。用 Workers Builds 连接 Git 仓库时无需任何 Secret。
 on:
   push:
     branches: [main, master]
@@ -20,13 +20,12 @@ jobs:
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CF_D1: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
         run: |
-          if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ] && [ -n "$CF_D1" ]; then
+          if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=跳过 Cloudflare 自动部署::未配置 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_D1_DATABASE_ID，详见 README「自动部署」一节。"
+            echo "::notice title=跳过 Cloudflare 自动部署::未配置 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID；若已用 Workers Builds 连接 Git 仓库，push 会自动部署，无需任何 Secret。详见 README「自动部署」一节。"
           fi
 
   deploy:
@@ -49,23 +48,7 @@ jobs:
       - name: 安装依赖并构建前端静态资源
         run: npm ci && npm run build
 
-      # 仓库里的 wrangler.jsonc 不写死 database_id（首次部署由 Wrangler 自动创建 D1），
-      # 自动部署时替换成账号里真实 D1 数据库的 ID。
-      - name: 注入真实 D1 database_id
-        env:
-          D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          p = 'wrangler.jsonc'
-          with open(p, encoding='utf-8') as f:
-              d = json.load(f)
-          d['d1_databases'][0]['database_id'] = os.environ['D1_DATABASE_ID']
-          with open(p, 'w', encoding='utf-8') as f:
-              json.dump(d, f, ensure_ascii=False, indent=2)
-          print('已注入 database_id:', d['d1_databases'][0]['database_id'][:8] + '...')
-          PY
-
+      # wrangler.jsonc 不写死 database_id，首次部署由 Wrangler 自动创建 D1 并按名称绑定。
       # --keep-vars 是关键：保留在 Cloudflare Dashboard 里手动设置的 SECRET_KEY
       # （无论是「密钥 / Secret」还是「文本 / Text」类型），避免每次部署把密钥重置。
       # 密钥本身不需要交给 GitHub，也不会出现在日志里。
