@@ -206,6 +206,58 @@ app.delete('/api/notes/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+/* ---------- 批量导入（备份还原 / 跨部署迁移） ---------- */
+app.post('/api/import', async (c) => {
+  const body: any = await c.req.json().catch(() => null);
+  const raw = body?.notes;
+  if (!Array.isArray(raw)) {
+    return c.json({ error: 'INVALID_IMPORT', message: '缺少 notes 数组' }, 400);
+  }
+  if (raw.length > 2000) {
+    return c.json({ error: 'TOO_MANY', message: '单次最多导入 2000 条便签' }, 413);
+  }
+  const mode = body?.mode === 'overwrite' ? 'overwrite' : 'skip';
+  const t = Date.now();
+  const num = (value: any, fallback: number): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const notes = raw.map((item: any) => ({
+    id: typeof item?.id === 'string' && item.id ? item.id : crypto.randomUUID(),
+    title: typeof item?.title === 'string' ? item.title : '',
+    content: typeof item?.content === 'string' ? item.content : '',
+    created_at: num(item?.created_at, t),
+    updated_at: num(item?.updated_at, t),
+    version: Math.max(1, Math.floor(num(item?.version, 1))),
+  }));
+
+  const find = c.env.DB.prepare('SELECT id FROM notes WHERE id = ?');
+  const insert = c.env.DB.prepare(
+    'INSERT INTO notes (id, title, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  const update = c.env.DB.prepare(
+    'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ?'
+  );
+  let imported = 0;
+  let skipped = 0;
+  let overwritten = 0;
+  for (const note of notes) {
+    const existing = await find.bind(note.id).first();
+    if (existing) {
+      if (mode === 'skip') {
+        skipped++;
+        continue;
+      }
+      await update.bind(note.title, note.content, note.updated_at, note.version, note.id).run();
+      overwritten++;
+    } else {
+      await insert
+        .bind(note.id, note.title, note.content, note.created_at, note.updated_at, note.version)
+        .run();
+      imported++;
+    }
+  }
+  return c.json({ imported, skipped, overwritten, total: notes.length });
+});
+
 /* ---------- 文件上传 / 读取 / 删除 ---------- */
 app.post('/api/files', async (c) => {
   const form = await c.req.parseBody().catch(() => null);

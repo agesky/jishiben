@@ -84,6 +84,34 @@ button { cursor: pointer; }
 .brand-icon { font-size: 20px; }
 .header-actions { display: flex; align-items: center; gap: 10px; }
 
+/* ---------- 版本标识 + 备份 / 迁移 ---------- */
+.version-badge {
+  margin-left: 4px; padding: 2px 9px; border: 1px solid var(--border);
+  border-radius: 20px; background: var(--bg); color: var(--text-faint);
+  font-size: 11px; line-height: 1.5; white-space: nowrap;
+}
+.version-badge:hover { color: var(--primary); border-color: var(--primary); }
+
+.data-menu { position: relative; }
+.data-panel {
+  position: absolute; right: 0; top: calc(100% + 10px); z-index: 50;
+  width: 290px; max-width: calc(100vw - 24px); padding: 16px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: 0 8px 28px rgba(31, 35, 41, 0.12);
+  display: grid; gap: 10px;
+}
+.data-panel-title { font-size: 13px; font-weight: 600; }
+.data-option {
+  display: flex; align-items: flex-start; gap: 8px;
+  font-size: 12px; color: var(--text-soft); line-height: 1.5;
+}
+.data-option input { margin-top: 2px; }
+.data-panel-actions { display: flex; gap: 8px; }
+.data-panel-actions .btn { flex: 1; }
+.data-panel-divider { border-top: 1px solid var(--border); }
+.data-hint { margin: 0; font-size: 11px; color: var(--text-faint); line-height: 1.6; }
+.data-message { margin: 0; font-size: 12px; color: var(--primary); line-height: 1.5; }
+
 .sync-badge {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
   color: var(--text-soft); padding: 4px 10px; border-radius: 20px; background: var(--bg);
@@ -234,5 +262,6 @@ button { cursor: pointer; }
   .sidebar { height: 35%; border-right: none; border-bottom: 1px solid var(--border); }
   .editor-area { flex: 1; }
   .header-actions .sync-badge { display: none; }
+  .version-badge { font-size: 10px; padding: 2px 6px; }
   .editor-title { font-size: 18px; }
 }

@@ -1,4 +1,5 @@
 import type { Note, NoteMeta, UploadedFile } from './types';
+import type { BackupFile, ImportNote } from './utils/transfer';
 import { formatLocalDateTime } from './utils/format';
 
 const SECRET_KEY = 'cloud-notes:secret';
@@ -18,6 +19,18 @@ export function clearSecret(): void {
 function authHeaders(): Record<string, string> {
   const secret = getSecret();
   return secret ? { Authorization: `Bearer ${secret}` } : {};
+}
+
+/** 从 Content-Disposition 里取出上传时的原始文件名 */
+function filenameFromDisposition(value: string | null): string {
+  if (!value) return '';
+  const match = /filename\*=UTF-8''([^;]+)/i.exec(value) || /filename="?([^";]+)"?/i.exec(value);
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1].trim());
+  } catch {
+    return match[1].trim();
+  }
 }
 
 async function handle(res: Response): Promise<any> {
@@ -100,5 +113,36 @@ export const api = {
     });
     const body = await handle(res);
     return body.file;
+  },
+
+  /** 导出时把附件读取成自包含的 data URI；读取失败返回 null，不阻断整份备份 */
+  async fileAsDataUri(url: string): Promise<BackupFile | null> {
+    const res = await fetch(url, { headers: authHeaders() });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('读取附件失败'));
+      reader.readAsDataURL(blob);
+    });
+    return {
+      name: filenameFromDisposition(res.headers.get('Content-Disposition')) || url.split('/').pop() || 'attachment',
+      mime: (res.headers.get('Content-Type') || 'application/octet-stream').split(';')[0],
+      size: blob.size,
+      data,
+    };
+  },
+
+  /** 批量导入（前端已把 JSON / Markdown 统一解析成 ImportNote[]） */
+  async importNotes(
+    notes: ImportNote[]
+  ): Promise<{ imported: number; skipped: number; overwritten: number }> {
+    const res = await fetch('/api/import', {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notes, mode: 'skip' }),
+    });
+    return handle(res);
   },
 };

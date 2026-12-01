@@ -60,11 +60,12 @@ function Workspace({ onLock }: { onLock: () => void }) {
     updateDraft,
     newNote,
     removeNote,
+    refreshList,
   } = useNotes();
 
   return (
     <div className="app-shell">
-      <AppHeader sync={sync} onNew={newNote} onLock={onLock} />
+      <AppHeader sync={sync} onNew={newNote} onLock={onLock} onDataChanged={refreshList} />
       <div className="app-body">
         <aside className="sidebar">
           <NoteList

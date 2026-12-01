@@ -1,10 +1,15 @@
 # ---------- 构建阶段 ----------
 FROM node:22-alpine AS builder
 WORKDIR /app
+# 由 GitHub Actions 注入 commit SHA，写进构建产物 /version.json；本机 build 时留空
+ARG APP_COMMIT=""
+ENV APP_COMMIT=$APP_COMMIT
 # better-sqlite3 需要本地编译
 RUN apk add --no-cache python3 make g++
 
 # 先只拷贝依赖清单，利用 Docker 层缓存
+# 根 package.json 是版本号来源，Vite 构建时会读取它
+COPY package.json ./
 COPY server/package.json server/package-lock.json ./server/
 COPY web/package.json web/package-lock.json ./web/
 RUN cd server && npm ci --no-audit --no-fund

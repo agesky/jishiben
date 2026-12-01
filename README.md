@@ -20,6 +20,8 @@
 - **默认标题**：新建便签自动以「年-月-日 时:分」作为标题，随时可手动修改；列表底部显示「更新于: 年-月-日 时:分」
 - **Markdown**：编辑 / 预览一键切换
 - **图片与附件**：截图直接粘贴、文件拖入即上传
+- **备份与迁移**：导出通用 JSON / Markdown 文件，可导入其他笔记 app，也能在两种部署之间搬数据
+- **版本可见**：右上角显示版本号与构建 commit，随时核对线上跑的是不是最新代码
 - **私密访问**：单密钥解锁，只有知道密钥的人能用
 
 技术栈：React + TypeScript 前端（两种部署共用同一份）。Docker 版后端为 Node.js + Express + SQLite + 本地文件；Workers 版后端为 Hono + D1 + R2，前端静态资源由 Workers Static Assets 托管。
@@ -136,6 +138,16 @@ docker compose up -d
 
 ## 日常使用
 
+**查看当前版本**
+
+顶部应用名旁边显示 `v1.1.0 · <commit>`，点击可复制完整构建信息。也可以不打开页面直接查询：
+
+```bash
+curl https://你的域名/version.json
+```
+
+返回 `version`（版本号，取自仓库根目录 `package.json`）、`commit`（构建时的 Git commit 短 SHA）、`buildTime`（UTC 构建时间）。把 `commit` 与 GitHub 仓库的最新提交对比，就能确认线上部署是否为最新代码；发新版本时改根目录 `package.json` 的 `version` 并打 `v1.1.0` 形式的标签即可。
+
 **升级版本**
 
 ```bash
@@ -154,6 +166,8 @@ tar -czf jishiben-backup-$(date +%F).tar.gz data/
 ```
 
 恢复时把 `data/` 放回原目录再启动即可，升级、重建容器都不会丢数据。Workers 版可用 `npx wrangler d1 export jishiben-db --remote --output backup.sql` 导出便签数据。
+
+应用内也自带导出：右上角「**数据**」→「导出 JSON」或「导出 Markdown」，下载的文件可在另一套部署里用「导入备份…」还原。两种部署之间迁移数据就走这条路，格式说明见下文常见问题。
 
 **绑定域名 + HTTPS**（可选）
 
@@ -182,7 +196,20 @@ Workers 版直接在 Dashboard 的 **Settings → Domains & Routes** 添加自�
 Docker 版全部在自己的服务器：便签在 SQLite，图片/附件是普通文件，都在 `data/`。Workers 版在自己的 Cloudflare 账号：便签在 D1，文件在 R2，不会经过项目作者。
 
 **两种部署的数据能互通吗？**
-不能直接互通，两者是独立的存储。如需迁移，用 API 导出便签再导入即可。
+不能直接互通，两者是各自独立的存储。迁移步骤：
+
+1. 在旧实例右上角点「数据」→「导出 JSON」（或「导出 Markdown」），得到一个备份文件
+2. 在新实例右上角点「数据」→「导入备份…」，选中这个文件，列表会自动刷新
+3. 已存在的便签按 id 跳过，不会重复导入
+
+勾上「包含图片与附件」时，附件会以内嵌 data URI 写进备份文件，不依赖旧实例的存储；不勾则只迁移文字。
+
+**导出的文件是什么格式？能导入别的项目或 app 吗？**
+
+- **JSON**（`jishiben-backup-日期.json`）：完整备份。自描述结构，时间用 ISO 8601，正文 `content` 是 Markdown 原文，附件用标准 data URI 内嵌。任何编程语言都能直接解析，适合长期归档或写脚本转成别的格式。
+- **Markdown**（`jishiben-backup-日期.md`）：单个纯文本文件，标准 YAML front matter + 每条便签一个 `# 标题` 块，元数据放在 HTML 注释里。大多数支持 Markdown 导入的笔记工具都能直接读取，人也能直接打开看。
+
+导入同样宽容：除本项目导出的两种文件外，其他 app 导出的 Markdown（按 `---` 分节、`#` 作标题），以及含 `title` / `content`（或 `name` / `body` / `text`）的 JSON 数组都能导入。想从别的笔记 app 迁进来，直接把它的 Markdown 导出文件交给「导入备份…」即可。
 
 ---
 
@@ -239,6 +266,7 @@ echo "SECRET_KEY=你的测试密钥" > .dev.vars
 | POST | `/api/files` | 上传文件（multipart，字段 `file`） |
 | GET | `/api/files/:id?token=` | 读取文件 |
 | DELETE | `/api/files/:id` | 删除文件 |
+| POST | `/api/import` | 批量导入便签（备份还原 / 迁移），body 为 `{ notes: [...], mode: "skip" \| "overwrite" }`；同 id 默认跳过，返回新增 / 跳过 / 覆盖条数 |
 | GET | `/api/health` | 校验密钥 |
 
 欢迎提 Issue 和 PR。

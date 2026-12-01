@@ -10,7 +10,8 @@ import { requireAuth, isValidSecret } from './auth.js';
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '20mb' }));
+// 导入备份可能内嵌附件 data URI，放宽请求体上限
+app.use(express.json({ limit: '50mb' }));
 
 /* ------------------------------------------------------------------ */
 /* 工具                                                                 */
@@ -118,6 +119,57 @@ app.delete('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
   const result = db.prepare('DELETE FROM notes WHERE id = ?').run(req.params.id);
   if (result.changes === 0) return res.status(404).json({ error: 'NOT_FOUND', message: '便签不存在' });
   res.json({ ok: true });
+});
+
+// 批量导入：前端把 JSON / Markdown 统一解析成 { notes: [...] } 后提交。
+// 保留原 id 与创建/更新时间，便于跨部署迁移后仍能与原实例对应；同 id 默认跳过，避免重复导入。
+app.post('/api/import', requireAuth, (req: Request, res: Response) => {
+  const raw = req.body?.notes;
+  if (!Array.isArray(raw)) {
+    return res.status(400).json({ error: 'INVALID_IMPORT', message: '缺少 notes 数组' });
+  }
+  if (raw.length > 2000) {
+    return res.status(413).json({ error: 'TOO_MANY', message: '单次最多导入 2000 条便签' });
+  }
+  const mode: 'skip' | 'overwrite' = req.body?.mode === 'overwrite' ? 'overwrite' : 'skip';
+  const t = now();
+  const num = (value: any, fallback: number): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const notes = raw.map((item: any) => ({
+    id: typeof item?.id === 'string' && item.id ? item.id : uid(),
+    title: typeof item?.title === 'string' ? item.title : '',
+    content: typeof item?.content === 'string' ? item.content : '',
+    created_at: num(item?.created_at, t),
+    updated_at: num(item?.updated_at, t),
+    version: Math.max(1, Math.floor(num(item?.version, 1))),
+  }));
+
+  const exists = db.prepare('SELECT 1 FROM notes WHERE id = ?');
+  const insert = db.prepare(
+    'INSERT INTO notes (id, title, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  const update = db.prepare(
+    'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ?'
+  );
+  let imported = 0;
+  let skipped = 0;
+  let overwritten = 0;
+  db.transaction(() => {
+    for (const note of notes) {
+      if (exists.get(note.id)) {
+        if (mode === 'skip') {
+          skipped++;
+          continue;
+        }
+        update.run(note.title, note.content, note.updated_at, note.version, note.id);
+        overwritten++;
+      } else {
+        insert.run(note.id, note.title, note.content, note.created_at, note.updated_at, note.version);
+        imported++;
+      }
+    }
+  })();
+  res.json({ imported, skipped, overwritten, total: notes.length });
 });
 
 /* ------------------------------------------------------------------ */

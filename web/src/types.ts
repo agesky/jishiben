@@ -20,3 +20,11 @@ export interface UploadedFile {
 }
 
 export type SyncState = 'idle' | 'saving' | 'saved' | 'error';
+
+/** 构建信息：由 Vite 在打包时写入 /version.json 并注入前端 */
+export interface BuildInfo {
+  version: string;
+  commit: string;
+  buildTime: string;
+  repository: string;
+}
