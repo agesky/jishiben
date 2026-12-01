@@ -30,8 +30,9 @@ export function AppHeader({ sync, onNew, onLock, onDataChanged }: Props) {
           <span className="sync-dot" />
           {syncLabel[sync]}
         </span>
-        <button className="btn btn-primary" onClick={onNew}>
-          ＋ 新建便签
+        <button className="btn btn-primary" onClick={onNew} title="新建便签" aria-label="新建便签">
+          <span className="label-full">＋ 新建便签</span>
+          <span className="label-compact">＋ 新建</span>
         </button>
         <DataMenu onChanged={onDataChanged} />
         <button className="btn btn-ghost" onClick={onLock} title="锁定">

@@ -13,13 +13,23 @@
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   color: var(--text);
   background: var(--bg);
+  /* 阻止 iOS 横竖屏切换时自动放大文字撑乱布局 */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
-body { font-size: 14px; line-height: 1.6; }
+/* iOS 的 100% 包含动态工具栏，底部会被遮住；dvh 跟随真实可视高度 */
+@supports (height: 100dvh) {
+  html, body, #root { height: 100dvh; }
+}
+body { font-size: 14px; line-height: 1.6; overflow: hidden; overscroll-behavior: none; }
 button, input, textarea { font-family: inherit; }
 button { cursor: pointer; }
+
+/* 窄屏按钮用短文案，桌面端保持完整文案，视觉零变化 */
+.label-compact { display: none; }
 
 /* ---------- 通用按钮 ---------- */
 .btn {
@@ -50,7 +60,8 @@ button { cursor: pointer; }
 .lock-screen {
   height: 100%; display: flex; align-items: center; justify-content: center;
   background: linear-gradient(135deg, #eef2ff 0%, #f7f8fa 50%, #eef7f2 100%);
-  padding: 20px;
+  padding: calc(20px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right))
+           calc(20px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left));
 }
 .lock-card {
   width: 100%; max-width: 380px; background: var(--surface);
@@ -77,8 +88,11 @@ button { cursor: pointer; }
 /* ---------- 应用骨架 ---------- */
 .app-shell { height: 100%; display: flex; flex-direction: column; }
 .app-header {
-  height: 56px; flex: none; display: flex; align-items: center; justify-content: space-between;
-  padding: 0 20px; background: var(--surface); border-bottom: 1px solid var(--border);
+  height: calc(56px + env(safe-area-inset-top)); flex: none;
+  display: flex; align-items: center; justify-content: space-between;
+  /* 桌面端 env() 为 0，等价于原来的 0 20px；刘海屏自动避开状态栏 */
+  padding: env(safe-area-inset-top) calc(20px + env(safe-area-inset-right)) 0 calc(20px + env(safe-area-inset-left));
+  background: var(--surface); border-bottom: 1px solid var(--border);
 }
 .header-brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 16px; }
 .brand-icon { font-size: 20px; }
@@ -122,7 +136,12 @@ button { cursor: pointer; }
 .sync-error .sync-dot { background: #d93026; }
 @keyframes pulse { 50% { opacity: 0.3; } }
 
-.app-body { flex: 1; display: flex; min-height: 0; }
+.app-body {
+  flex: 1; display: flex; min-height: 0;
+  /* 刘海屏横屏时左右安全区统一由这一层避开，内部元素无需重复叠加 */
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
 .sidebar { width: 300px; flex: none; border-right: 1px solid var(--border); background: var(--surface); }
 .editor-area { flex: 1; min-width: 0; background: var(--surface); }
 
@@ -242,7 +261,8 @@ button { cursor: pointer; }
 
 .editor-actions {
   min-height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between;
-  padding: 4px 28px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-faint);
+  padding: 4px 28px calc(4px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border); font-size: 12px; color: var(--text-faint);
 }
 .actions-left { display: flex; align-items: center; gap: 12px; }
 .actions-left .btn { padding: 4px 8px; font-size: 12px; }
@@ -250,18 +270,45 @@ button { cursor: pointer; }
 
 /* ---------- Toast ---------- */
 .toast {
-  position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
+  position: fixed; bottom: calc(28px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
   background: #1f2329; color: #fff; padding: 10px 20px; border-radius: 8px;
   font-size: 13px; box-shadow: 0 6px 20px rgba(0,0,0,0.15); z-index: 100;
 }
 
 /* ---------- 响应式 ---------- */
+/* 触屏设备（含 iPad、iPhone 横屏）一律使用 ≥16px 字号：iOS WebKit 聚焦
+   小于 16px 的输入框会自动放大整页且不自动还原，锁定页密钥框自带 autoFocus。 */
+@media (pointer: coarse) {
+  .lock-input,
+  .note-search-input,
+  .editor-textarea { font-size: 16px; }
+}
+
 @media (max-width: 720px) {
-  .sidebar { width: 100%; }
-  .app-body { flex-direction: column; }
-  .sidebar { height: 35%; border-right: none; border-bottom: 1px solid var(--border); }
-  .editor-area { flex: 1; }
+  /* 顶栏：品牌区不再被压缩，按钮用短文案且禁止折行 */
+  .app-header {
+    padding-left: calc(12px + env(safe-area-inset-left));
+    padding-right: calc(12px + env(safe-area-inset-right));
+  }
+  .header-brand { flex-shrink: 0; gap: 6px; }
+  .header-actions { gap: 6px; }
+  .header-actions .btn { white-space: nowrap; padding: 6px 10px; font-size: 12px; }
   .header-actions .sync-badge { display: none; }
   .version-badge { font-size: 10px; padding: 2px 6px; }
+  .label-full { display: none; }
+  .label-compact { display: inline; }
+
+  /* 改为上下分栏，给列表留出可读高度 */
+  .app-body { flex-direction: column; }
+  .sidebar { width: 100%; height: 40%; flex: none; border-right: none; border-bottom: 1px solid var(--border); }
+  .editor-area { flex: 1; min-height: 0; }
+  .note-item { padding: 10px 14px; }
+
+  /* 编辑区收紧左右留白（安全区已由 .app-body 处理） */
+  .editor-header { gap: 10px; padding: 8px 16px; }
   .editor-title { font-size: 18px; }
+  .editor-textarea,
+  .markdown-preview { padding: 16px; }
+  .editor-uploading, .editor-error { left: 16px; }
+  .editor-actions { padding-left: 16px; padding-right: 16px; }
 }

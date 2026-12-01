@@ -146,7 +146,7 @@ docker compose up -d
 curl https://你的域名/version.json
 ```
 
-返回 `version`（版本号，取自仓库根目录 `package.json`）、`commit`（构建时的 Git commit 短 SHA）、`buildTime`（UTC 构建时间）。把 `commit` 与 GitHub 仓库的最新提交对比，就能确认线上部署是否为最新代码；发新版本时改根目录 `package.json` 的 `version` 并打 `v1.1.1` 形式的标签即可。
+返回 `version`（版本号，取自仓库根目录 `package.json`）、`commit`（构建时的 Git commit 短 SHA）、`buildTime`（UTC 构建时间）。把 `commit` 与 GitHub 仓库的最新提交对比，就能确认线上部署是否为最新代码；发新版本时改根目录 `package.json` 的 `version` 并打 `vX.Y.Z` 形式的标签即可。
 
 **升级版本**
 
