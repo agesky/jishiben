@@ -18,6 +18,8 @@ export function useNotes() {
   const draftRef = useRef<{ title: string; content: string; version: number } | null>(null);
   const activeIdRef = useRef<string | null>(null);
   const queryRef = useRef('');
+  /** 输入法（IME）是否正在组合：组合期间禁止保存与服务端回写，避免打断拼音输入 */
+  const composingRef = useRef(false);
 
   useEffect(() => {
     activeIdRef.current = activeId;
@@ -91,19 +93,32 @@ export function useNotes() {
 
   const performSave = useCallback(
     async (force = false) => {
+      // 组合未结束时绝不保存：此时发出去的是拼音串，且服务端回写会打断输入
+      if (composingRef.current && !force) return;
       const id = activeIdRef.current;
       const draft = draftRef.current;
       if (!id || !draft) return;
       setSync('saving');
       try {
         const saved = await api.updateNote(id, { ...draft, ...(force ? { force: true } : {}) });
-        draftRef.current = { title: saved.title, content: saved.content, version: saved.version };
-        setActiveNote((prev) => (prev ? { ...prev, ...saved } : saved));
+        // 只同步服务端的版本号与时间，绝不把返回的 title/content 写回本地：
+        // 网络往返期间用户通常还在继续输入，写回旧内容会覆盖新输入、打断 IME 组合。
+        if (draftRef.current) {
+          draftRef.current = { ...draftRef.current, version: saved.version };
+        }
+        setActiveNote((prev) =>
+          prev ? { ...prev, updated_at: saved.updated_at, version: saved.version } : prev
+        );
         setSync('saved');
         refreshList();
       } catch (err: any) {
         if (err?.status === 409 && err.body?.note) {
-          // 版本冲突：用服务端最新版本覆盖本地草稿，提示用户
+          if (composingRef.current) {
+            // 组合中不能用远端内容覆盖 DOM，等这次输入结束后由下一次保存处理
+            showToast('检测到其他设备修改，输入结束后会重新保存');
+            setSync('error');
+            return;
+          }
           const remote = err.body.note as Note;
           draftRef.current = { title: remote.title, content: remote.content, version: remote.version };
           setActiveNote(remote);
@@ -118,15 +133,30 @@ export function useNotes() {
     [refreshList, showToast]
   );
 
-  // 修改标题/正文：更新草稿并防抖保存
+  /** 输入法组合开始 / 结束：开始时撤销上一段输入遗留的待保存任务 */
+  const setComposing = useCallback((composing: boolean) => {
+    composingRef.current = composing;
+    if (composing && saveTimer.current) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+  }, []);
+
+  // 修改标题/正文：更新草稿并防抖保存。
+  // composing=true 时仍同步 state（受控值必须与 DOM 一致，否则 React 会重写 textarea.value 打断组合），
+  // 但不排保存任务；组合结束后由最后一次 onChange 排一次保存。
   const updateDraft = useCallback(
-    (patch: Partial<{ title: string; content: string }>) => {
+    (patch: Partial<{ title: string; content: string }>, composing = false) => {
       const current = draftRef.current;
       if (!current) return;
       draftRef.current = { ...current, ...patch };
       setActiveNote((prev) => (prev ? { ...prev, ...patch } : prev));
       setSync('saving');
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
+      if (composing) {
+        saveTimer.current = null;
+        return;
+      }
       saveTimer.current = window.setTimeout(() => performSave(false), SAVE_DELAY);
     },
     [performSave]
@@ -169,6 +199,7 @@ export function useNotes() {
     setSearchQuery,
     selectNote: setActiveId,
     updateDraft,
+    setComposing,
     newNote,
     removeNote,
     refreshList,

@@ -6,7 +6,8 @@ import type { Note } from '../types';
 interface Props {
   note: Note;
   preview: boolean;
-  onContentChange: (content: string) => void;
+  onContentChange: (content: string, composing?: boolean) => void;
+  onComposingChange: (composing: boolean) => void;
 }
 
 marked.setOptions({ breaks: true, gfm: true });
@@ -20,26 +21,32 @@ function sanitize(html: string): string {
 }
 
 /** 编辑器正文：Markdown 输入 / 预览，支持粘贴、拖放上传图片 */
-export function EditorContent({ note, preview, onContentChange }: Props) {
+export function EditorContent({ note, preview, onContentChange, onComposingChange }: Props) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
 
-  const html = useMemo(() => sanitize(marked.parse(note.content || '') as string), [note.content]);
+  // 编辑态不做 Markdown 解析：每次按键都跑一遍解析器会拖慢输入、打乱 IME 事件时序
+  const html = useMemo(
+    () => (preview ? sanitize(marked.parse(note.content || '') as string) : ''),
+    [note.content, preview]
+  );
 
   const insertAtCursor = (text: string) => {
     const el = textareaRef.current;
     if (!el) {
-      onContentChange(note.content + text);
+      onContentChange(note.content + text, false);
       return;
     }
     const start = el.selectionStart;
     const end = el.selectionEnd;
     const next = note.content.slice(0, start) + text + note.content.slice(end);
-    onContentChange(next);
+    onContentChange(next, false);
     requestAnimationFrame(() => {
       el.focus();
-      el.selectionStart = el.selectionEnd = start + text.length;
+      // 组合期间改写光标位置同样会打断输入法
+      if (!composingRef.current) el.selectionStart = el.selectionEnd = start + text.length;
     });
   };
 
@@ -99,7 +106,17 @@ export function EditorContent({ note, preview, onContentChange }: Props) {
         className="editor-textarea"
         placeholder={'在这里随便写点什么…\n\n支持 Markdown，可直接粘贴或拖入图片。'}
         value={note.content}
-        onChange={(e) => onContentChange(e.target.value)}
+        onChange={(e) => onContentChange(e.currentTarget.value, composingRef.current)}
+        onCompositionStart={() => {
+          composingRef.current = true;
+          onComposingChange(true);
+        }}
+        onCompositionEnd={(e) => {
+          composingRef.current = false;
+          onComposingChange(false);
+          // 兼容不在 compositionend 之后派发 onChange 的浏览器/输入法
+          onContentChange(e.currentTarget.value, false);
+        }}
         onPaste={handlePaste}
         spellCheck={false}
       />

@@ -7,11 +7,13 @@ import { EditorActions } from './EditorActions';
 interface Props {
   note: Note | null;
   sync: SyncState;
-  onChange: (patch: { title?: string; content?: string }) => void;
+  onChange: (patch: { title?: string; content?: string }, composing?: boolean) => void;
+  /** 通知上层输入法组合状态，用于暂停自动保存 */
+  onComposingChange: (composing: boolean) => void;
 }
 
 /** 编辑器容器：组合标题、正文、工具栏 */
-export function NoteEditor({ note, sync, onChange }: Props) {
+export function NoteEditor({ note, sync, onChange, onComposingChange }: Props) {
   const [preview, setPreview] = useState(false);
 
   if (!note) {
@@ -22,14 +24,16 @@ export function NoteEditor({ note, sync, onChange }: Props) {
     <div className="editor">
       <EditorHeader
         title={note.title}
-        onTitleChange={(title) => onChange({ title })}
+        onTitleChange={(title, composing) => onChange({ title }, composing)}
+        onComposingChange={onComposingChange}
         preview={preview}
         onTogglePreview={() => setPreview((p) => !p)}
       />
       <EditorContent
         note={note}
         preview={preview}
-        onContentChange={(content) => onChange({ content })}
+        onContentChange={(content, composing) => onChange({ content }, composing)}
+        onComposingChange={onComposingChange}
       />
       <EditorActions note={note} sync={sync} />
     </div>

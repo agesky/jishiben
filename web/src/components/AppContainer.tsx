@@ -61,6 +61,7 @@ function Workspace({ onLock }: { onLock: () => void }) {
     newNote,
     removeNote,
     refreshList,
+    setComposing,
   } = useNotes();
 
   return (
@@ -80,7 +81,12 @@ function Workspace({ onLock }: { onLock: () => void }) {
           />
         </aside>
         <main className="editor-area">
-          <NoteEditor note={activeNote} sync={sync} onChange={updateDraft} />
+          <NoteEditor
+            note={activeNote}
+            sync={sync}
+            onChange={updateDraft}
+            onComposingChange={setComposing}
+          />
         </main>
       </div>
       {toast && <div className="toast">{toast}</div>}
