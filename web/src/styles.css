@@ -181,8 +181,8 @@ button { cursor: pointer; }
 .note-item {
   padding: 12px 16px; border-bottom: 1px solid var(--border); cursor: pointer;
   transition: background 0.12s; position: relative;
+  touch-action: manipulation; /* 消除触屏点击延迟 */
 }
-.note-item:hover { background: #f7f9fc; }
 .note-item.active { background: #eef3ff; border-left: 3px solid var(--primary); padding-left: 13px; }
 .note-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .note-item-title {
@@ -190,10 +190,19 @@ button { cursor: pointer; }
 }
 .note-item-delete {
   border: none; background: transparent; color: var(--text-faint); font-size: 18px;
-  line-height: 1; opacity: 0; padding: 0 2px;
+  line-height: 1; opacity: 0; padding: 0 2px; pointer-events: none;
 }
-.note-item:hover .note-item-delete { opacity: 1; }
 .note-item-delete:hover { color: #d93026; }
+/* 只有鼠标设备才用 hover 显隐删除按钮：iOS WebKit 遇到「hover 时显示原本隐藏的子元素」
+   会让第一次 tap 只激活 hover、第二次才派发 click，表现为列表要点两下。 */
+@media (hover: hover) {
+  .note-item:hover { background: #f7f9fc; }
+  .note-item:hover .note-item-delete { opacity: 1; pointer-events: auto; }
+}
+/* 触屏设备删除按钮常显，避免 hover-first 双击，也不会误触到不可见按钮 */
+@media (hover: none) {
+  .note-item-delete { opacity: 1; pointer-events: auto; }
+}
 .note-item-excerpt {
   margin-top: 4px; font-size: 12px; color: var(--text-soft);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -209,6 +218,14 @@ button { cursor: pointer; }
   min-height: 56px; flex: none; display: flex; align-items: center; gap: 16px;
   padding: 8px 28px; border-bottom: 1px solid var(--border);
 }
+/* 返回列表按钮：默认隐藏，仅窄屏显示 */
+.editor-close {
+  display: none; flex: none; align-items: center; gap: 2px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
+  color: var(--text-soft); font-size: 13px; padding: 4px 10px;
+}
+.editor-close-icon { font-size: 20px; line-height: 1; }
+.editor-close:hover { border-color: var(--primary); color: var(--primary); }
 .editor-title {
   flex: 1; border: none; outline: none; font-size: 20px; font-weight: 600; color: var(--text);
   background: transparent; min-width: 0;
@@ -298,14 +315,18 @@ button { cursor: pointer; }
   .label-full { display: none; }
   .label-compact { display: inline; }
 
-  /* 改为上下分栏，给列表留出可读高度 */
+  /* 窄屏改为列表 / 正文两个独立视图，不再上下分栏互相挤压 */
   .app-body { flex-direction: column; }
-  .sidebar { width: 100%; height: 40%; flex: none; border-right: none; border-bottom: 1px solid var(--border); }
-  .editor-area { flex: 1; min-height: 0; }
+  .sidebar,
+  .editor-area { width: 100%; flex: 1; min-height: 0; }
+  .sidebar { border-right: none; border-bottom: none; }
   .note-item { padding: 10px 14px; }
+  .app-body[data-view="list"] .editor-area { display: none; }
+  .app-body[data-view="editor"] .sidebar { display: none; }
 
   /* 编辑区收紧左右留白（安全区已由 .app-body 处理） */
   .editor-header { gap: 10px; padding: 8px 16px; }
+  .editor-close { display: inline-flex; }
   .editor-title { font-size: 18px; }
   .editor-textarea,
   .markdown-preview { padding: 16px; }

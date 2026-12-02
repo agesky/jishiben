@@ -1,6 +1,6 @@
 {
   "name": "cloud-notes",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "private": true,
   "description": "云便签 - 私密云端记事本（支持 Docker 自托管与 Cloudflare Workers 部署）",
   "scripts": {

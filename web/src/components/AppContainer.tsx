@@ -47,6 +47,9 @@ export function AppContainer() {
 
 /** 已解锁后的工作区 */
 function Workspace({ onLock }: { onLock: () => void }) {
+  /** 窄屏下列表与正文二选一：默认看列表，点便签进正文，点关闭回列表。
+   *  桌面端两者始终并排，data-view 不产生任何影响。 */
+  const [mobileView, setMobileView] = useState<'list' | 'editor'>('list');
   const {
     notes,
     activeId,
@@ -64,10 +67,22 @@ function Workspace({ onLock }: { onLock: () => void }) {
     setComposing,
   } = useNotes();
 
+  const handleSelect = (id: string) => {
+    selectNote(id);
+    setMobileView('editor');
+  };
+
+  const handleNew = () => {
+    setMobileView('editor');
+    void newNote();
+  };
+
+  const handleCloseEditor = () => setMobileView('list');
+
   return (
     <div className="app-shell">
-      <AppHeader sync={sync} onNew={newNote} onLock={onLock} onDataChanged={refreshList} />
-      <div className="app-body">
+      <AppHeader sync={sync} onNew={handleNew} onLock={onLock} onDataChanged={refreshList} />
+      <div className="app-body" data-view={mobileView}>
         <aside className="sidebar">
           <NoteList
             notes={notes}
@@ -75,8 +90,8 @@ function Workspace({ onLock }: { onLock: () => void }) {
             loading={listLoading}
             query={searchQuery}
             onQueryChange={setSearchQuery}
-            onSelect={selectNote}
-            onNew={newNote}
+            onSelect={handleSelect}
+            onNew={handleNew}
             onDelete={removeNote}
           />
         </aside>
@@ -86,6 +101,7 @@ function Workspace({ onLock }: { onLock: () => void }) {
             sync={sync}
             onChange={updateDraft}
             onComposingChange={setComposing}
+            onClose={handleCloseEditor}
           />
         </main>
       </div>

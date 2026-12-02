@@ -10,10 +10,12 @@ interface Props {
   onChange: (patch: { title?: string; content?: string }, composing?: boolean) => void;
   /** 通知上层输入法组合状态，用于暂停自动保存 */
   onComposingChange: (composing: boolean) => void;
+  /** 窄屏下关闭正文、返回便签列表 */
+  onClose: () => void;
 }
 
 /** 编辑器容器：组合标题、正文、工具栏 */
-export function NoteEditor({ note, sync, onChange, onComposingChange }: Props) {
+export function NoteEditor({ note, sync, onChange, onComposingChange, onClose }: Props) {
   const [preview, setPreview] = useState(false);
 
   if (!note) {
@@ -28,6 +30,7 @@ export function NoteEditor({ note, sync, onChange, onComposingChange }: Props) {
         onComposingChange={onComposingChange}
         preview={preview}
         onTogglePreview={() => setPreview((p) => !p)}
+        onClose={onClose}
       />
       <EditorContent
         note={note}
