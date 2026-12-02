@@ -31,10 +31,10 @@ interface FileRow {
   created_at: number;
 }
 
-/* 未修改的占位密钥、示例值或过短密钥，视为「未配置」，应用锁定直到部署者设置真实密钥。 */
+/* 未修改的占位密钥或示例值，视为「未配置」，应用锁定直到部署者设置自己的密钥。 */
 function isPlaceholder(secret: string): boolean {
   const s = secret.trim().toLowerCase();
-  return !s || s.length < 16 || /^(change[-_]?me|please[-_]?change[-_]?me|your[-_]?secret|replace[-_]?me)/.test(s);
+  return !s || /^(change[-_]?me|please[-_]?change[-_]?me|your[-_]?secret|replace[-_]?me)/.test(s);
 }
 
 /** 单个上传文件大小上限，单位 MB（变量 MAX_FILE_SIZE，默认 20）。

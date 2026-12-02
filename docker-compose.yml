@@ -10,7 +10,7 @@ services:
     ports:
       - "${PORT:-3001}:3001"
     environment:
-      # 必填：没有设置 SECRET_KEY 会直接报错退出，避免弱口令上线
+      # 必填：没有设置 SECRET_KEY 会直接报错退出，避免照抄示例配置以公开口令上线
       - SECRET_KEY=${SECRET_KEY:?请在 .env 中设置 SECRET_KEY}
       - PORT=3001
       - MAX_FILE_SIZE=${MAX_FILE_SIZE:-20}

@@ -31,10 +31,10 @@ function isPlaceholderSecret(value: string): boolean {
   return /^(change[-_]?me|please[-_]?change[-_]?me|your[-_]?secret|replace[-_]?me)/.test(s);
 }
 
-if (!SECRET_KEY || isPlaceholderSecret(SECRET_KEY) || SECRET_KEY.length < 16) {
+if (!SECRET_KEY || isPlaceholderSecret(SECRET_KEY)) {
   console.error(
-    '[config] SECRET_KEY 未设置、仍是示例占位值，或短于 16 个字符。' +
-      '请用 openssl rand -hex 24 生成自己的长随机密钥，写入项目根目录的 .env 或通过环境变量提供。'
+    '[config] SECRET_KEY 未设置或仍是示例占位值。' +
+      '请在项目根目录的 .env 或通过环境变量设置自己的密钥（长度不限）。'
   );
   process.exit(1);
 }
