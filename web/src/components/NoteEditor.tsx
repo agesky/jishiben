@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, getMaxFileSize } from '../api';
 import type { Note, SyncState, UploadedFile } from '../types';
+import { appendRef, removeRef } from '../utils/fileRef';
 import { EditorHeader } from './EditorHeader';
 import { EditorContent } from './EditorContent';
 import { EditorActions } from './EditorActions';
@@ -14,32 +15,6 @@ interface Props {
   onComposingChange: (composing: boolean) => void;
   /** 窄屏下关闭正文、返回便签列表 */
   onClose: () => void;
-}
-
-/** 文件名里可能有 ] ( ) 等字符，插入 Markdown 前转义，避免链接被截断 */
-function escapeLabel(name: string): string {
-  return name.replace(/\\/g, '\\\\').replace(/([[\]()])/g, '\\$1');
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** 把引用作为独立段落追加到正文末尾。不再依赖光标位置，避免光标落在另一个链接内部时语法断裂。 */
-function appendRef(content: string, file: UploadedFile): string {
-  const label = escapeLabel(file.name);
-  const md = file.mime.startsWith('image/') ? `![${label}](${file.url})` : `[${label}](${file.url})`;
-  const base = content.replace(/\s+$/, '');
-  return base ? `${base}\n\n${md}\n` : `${md}\n`;
-}
-
-/** 移除该附件的 Markdown 引用；忽略 token 的具体内容，兼容旧格式链接 */
-function removeRef(content: string, file: UploadedFile): string {
-  const re = new RegExp(
-    `!?\\[[^\\]\\n]*\\]\\(${escapeRegExp(`/api/files/${file.id}`)}(?:\\?[^)\\n]*)?\\)`,
-    'g'
-  );
-  return content.replace(re, '').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** 编辑器容器：组合标题、正文、附件面板、工具栏，并统一处理附件上传与管理 */
@@ -68,6 +43,10 @@ export function NoteEditor({ note, sync, onChange, onComposingChange, onClose }:
   }, []);
 
   useEffect(() => {
+    // 切换便签时清掉上一条的临时提示与错误，避免蓝色「附件已删除」等提示串到别的便签
+    setNotice('');
+    setUploadError('');
+    setUploading(false);
     void refreshFiles();
   }, [note?.id, refreshFiles]);
 

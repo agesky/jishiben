@@ -139,6 +139,15 @@ export function DataMenu({ onChanged }: Props) {
             支持本项目导出的 JSON / Markdown，也能导入其他 app 的 Markdown 或含 title / content 的 JSON。已存在的便签默认跳过。
           </p>
           {message && <p className="data-message">{message}</p>}
+          <div className="data-panel-divider" />
+          <a
+            className="project-link"
+            href={__BUILD_INFO__.repository}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            在 GitHub 上查看项目 ↗
+          </a>
         </div>
       )}
     </div>

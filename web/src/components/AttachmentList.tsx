@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { UploadedFile } from '../types';
+import { hasRef } from '../utils/fileRef';
 
 interface Props {
   files: UploadedFile[];
@@ -52,7 +53,7 @@ export function AttachmentList({
   };
 
   return (
-    <section className="attachments-panel">
+    <section className={`attachments-panel${files.length === 0 ? ' is-empty' : ''}`}>
       <div className="attachments-head">
         <button
           className="attachments-toggle"
@@ -82,11 +83,11 @@ export function AttachmentList({
           {error && <p className="attachments-error" role="alert">{error}</p>}
           {notice && <p className="attachments-notice">{notice}</p>}
           {files.length === 0 ? (
-            <p className="attachments-empty">还没有附件。上传后可从这里点「插入正文」加入便签。</p>
+            <p className="attachments-empty">还没有附件，点右上角「添加」上传。</p>
           ) : (
             <ul className="attachment-list">
               {files.map((file) => {
-                const inserted = content.includes(`/api/files/${file.id}`);
+                const inserted = hasRef(content, file);
                 const confirming = confirmId === file.id;
                 return (
                   <li className="attachment-item" key={file.id}>

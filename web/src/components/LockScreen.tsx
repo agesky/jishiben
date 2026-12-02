@@ -31,7 +31,7 @@ export function LockScreen({ onUnlock }: Props) {
   return (
     <div className="lock-screen">
       <form className="lock-card" onSubmit={submit}>
-        <div className="lock-logo">📝</div>
+        <img className="lock-logo lock-logo-img" src="/logo.svg" alt="" />
         <h1 className="lock-title">云便签</h1>
         <p className="lock-subtitle">你的私密云端记事本</p>
         <input
@@ -48,6 +48,14 @@ export function LockScreen({ onUnlock }: Props) {
           {busy ? '验证中…' : '解锁'}
         </button>
         <p className="lock-hint">密钥由服务器管理员设置，仅你一人持有</p>
+        <a
+          className="project-link lock-project-link"
+          href={__BUILD_INFO__.repository}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          在 GitHub 上查看项目 ↗
+        </a>
       </form>
     </div>
   );

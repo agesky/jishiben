@@ -172,8 +172,8 @@ export const api = {
   async importNotes(
     notes: ImportNote[]
   ): Promise<{ imported: number; skipped: number; overwritten: number }> {
-    // 与 Workers 版单次导入的 D1 批大小一致，失败时已成功条数才不会少算
-    const BATCH = 100;
+    // 与 Workers 版单次导入的 D1 批大小（50）一致，失败时已成功条数才不会少算
+    const BATCH = 50;
     const total = { imported: 0, skipped: 0, overwritten: 0 };
     for (let i = 0; i < notes.length; i += BATCH) {
       const chunk = notes.slice(i, i + BATCH);

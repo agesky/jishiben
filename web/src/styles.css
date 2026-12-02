@@ -69,6 +69,7 @@ button { cursor: pointer; }
   box-shadow: 0 8px 30px rgba(31, 35, 41, 0.08); text-align: center;
 }
 .lock-logo { font-size: 44px; }
+.lock-logo-img { width: 52px; height: 52px; display: block; margin: 0 auto; }
 .lock-title { margin: 12px 0 4px; font-size: 24px; }
 .lock-subtitle { margin: 0 0 28px; color: var(--text-soft); }
 .lock-input {
@@ -84,6 +85,13 @@ button { cursor: pointer; }
 .lock-button:hover { background: var(--primary-hover); }
 .lock-button:disabled { opacity: 0.6; cursor: not-allowed; }
 .lock-hint { margin: 20px 0 0; font-size: 12px; color: var(--text-faint); }
+
+/* 项目 GitHub 链接（解锁页 / 数据面板） */
+.project-link {
+  display: inline-block; color: var(--primary); font-size: 12px; text-decoration: none;
+}
+.project-link:hover { text-decoration: underline; }
+.lock-project-link { margin-top: 10px; }
 
 /* ---------- 应用骨架 ---------- */
 .app-shell { height: 100%; display: flex; flex-direction: column; }
@@ -295,6 +303,10 @@ button { cursor: pointer; }
   display: inline-block; min-width: 17px; padding: 0 5px; border-radius: 9px;
   background: var(--bg); color: var(--text-faint); font-size: 11px; text-align: center;
 }
+/* 空附件时收紧面板，正文编辑区不被无内容的附件栏挤占 */
+.attachments-panel.is-empty .attachments-head { padding: 2px 28px; }
+.attachments-panel.is-empty .attachments-body { padding-bottom: 2px; }
+.attachments-panel.is-empty .attachments-empty { margin: 0 0 1px; }
 .attachments-head-right { display: flex; align-items: center; gap: 10px; }
 .attachments-uploading { font-size: 11px; color: var(--primary); }
 .attachments-add { padding: 3px 9px; font-size: 12px; }
