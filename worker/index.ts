@@ -310,7 +310,8 @@ app.post('/api/import', async (c) => {
   let overwritten = 0;
 
   // D1 单次请求有子请求上限：分批 + db.batch() 原子写入，避免大备份中途失败留下半导入状态
-  const BATCH = 100;
+  // 100 正好卡在 D1 单批语句上限，留一半余量，避免平台计数口径变化导致整批失败
+  const BATCH = 50;
   for (let i = 0; i < notes.length; i += BATCH) {
     const slice = notes.slice(i, i + BATCH);
     const placeholders = slice.map(() => '?').join(',');
@@ -364,6 +365,10 @@ app.post('/api/files', async (c) => {
   const ext = file.name.includes('.') ? '.' + file.name.split('.').pop()!.slice(0, 16) : '';
   const key = id + ext;
   const noteId = typeof form?.['note_id'] === 'string' ? form['note_id'] : null;
+  // 便签不存在时不落库，避免产生无法在界面上管理的孤儿文件
+  if (noteId && !(await c.env.DB.prepare('SELECT 1 FROM notes WHERE id = ?').bind(noteId).first())) {
+    return c.json({ error: 'NOTE_NOT_FOUND', message: '便签不存在' }, 404);
+  }
 
   await c.env.FILES.put(key, await file.arrayBuffer(), {
     httpMetadata: { contentType: file.type || 'application/octet-stream' },
@@ -378,6 +383,27 @@ app.post('/api/files', async (c) => {
     { file: { id, name: file.name, mime: file.type, size: file.size, url: `/api/files/${id}?token=${token}` } },
     201
   );
+});
+
+/* ---------- 附件列表：按便签筛选，供编辑器的附件面板管理 ---------- */
+app.get('/api/files', async (c) => {
+  const noteId = c.req.query('note_id') ?? '';
+  const stmt = noteId
+    ? c.env.DB.prepare('SELECT * FROM files WHERE note_id = ? ORDER BY created_at DESC').bind(noteId)
+    : c.env.DB.prepare('SELECT * FROM files ORDER BY created_at DESC');
+  const { results } = await stmt.all<FileRow>();
+  const secret = String(c.env.SECRET_KEY ?? '').trim();
+  const files = await Promise.all(
+    results.map(async (row) => ({
+      id: row.id,
+      name: row.original_name,
+      mime: row.mime_type,
+      size: row.size,
+      created_at: row.created_at,
+      url: `/api/files/${row.id}?token=${await fileToken(secret, row.id)}`,
+    }))
+  );
+  return c.json({ files });
 });
 
 app.get('/api/files/:id', async (c) => {

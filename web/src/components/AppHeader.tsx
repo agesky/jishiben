@@ -21,7 +21,7 @@ export function AppHeader({ sync, onNew, onLock, onDataChanged }: Props) {
   return (
     <header className="app-header">
       <div className="header-brand">
-        <span className="brand-icon">📝</span>
+        <img className="brand-icon" src="/logo.svg" alt="" />
         <span className="brand-name">云便签</span>
         <VersionBadge />
       </div>

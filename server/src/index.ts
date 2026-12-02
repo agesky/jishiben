@@ -10,6 +10,10 @@ import { requireAuth, isValidSecret, safeEqual } from './auth.js';
 
 const app = express();
 
+// 经本机 nginx 反代时按 X-Forwarded-For 识别客户端 IP，避免限流退化成所有请求共用的全局桶。
+// 只信任回环地址的代理：公网直连时不接受伪造的转发头。
+app.set('trust proxy', 'loopback');
+
 /* ------------------------------------------------------------------ */
 /* 安全响应头                                                          */
 /* ------------------------------------------------------------------ */
@@ -268,6 +272,15 @@ const upload = multer({
 app.post('/api/files', requireAuth, upload.single('file'), (req: Request, res: Response) => {
   if (!req.file) return res.status(400).json({ error: 'NO_FILE', message: '没有收到文件' });
   const noteId = typeof req.body?.note_id === 'string' ? req.body.note_id : null;
+  // 便签不存在时不落库，避免产生无法在界面上管理的孤儿文件
+  if (noteId && !db.prepare('SELECT 1 FROM notes WHERE id = ?').get(noteId)) {
+    try {
+      fs.unlinkSync(req.file.path);
+    } catch {
+      /* 忽略清理失败 */
+    }
+    return res.status(404).json({ error: 'NOTE_NOT_FOUND', message: '便签不存在' });
+  }
   const record: FileRow = {
     id: uid(),
     stored_name: req.file.filename,
@@ -296,6 +309,25 @@ app.post('/api/files', requireAuth, upload.single('file'), (req: Request, res: R
       size: record.size,
       url: `/api/files/${record.id}?token=${fileToken(record.id)}`,
     },
+  });
+});
+
+// 附件列表：按便签筛选，供编辑器里的附件面板展示与管理。
+// URL 用派生令牌而非主密钥，列表本身仍走主密钥鉴权。
+app.get('/api/files', requireAuth, (req: Request, res: Response) => {
+  const noteId = typeof req.query.note_id === 'string' ? req.query.note_id : '';
+  const rows = (noteId
+    ? db.prepare('SELECT * FROM files WHERE note_id = ? ORDER BY created_at DESC').all(noteId)
+    : db.prepare('SELECT * FROM files ORDER BY created_at DESC').all()) as FileRow[];
+  res.json({
+    files: rows.map((row) => ({
+      id: row.id,
+      name: row.original_name,
+      mime: row.mime_type,
+      size: row.size,
+      created_at: row.created_at,
+      url: `/api/files/${row.id}?token=${fileToken(row.id)}`,
+    })),
   });
 });
 

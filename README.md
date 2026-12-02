@@ -19,7 +19,7 @@
 - **关键字搜索**：按标题或正文内容实时检索，支持中英文
 - **默认标题**：新建便签自动以「年-月-日 时:分」作为标题，随时可手动修改；列表底部显示「更新于: 年-月-日 时:分」
 - **Markdown**：编辑 / 预览一键切换
-- **图片与附件**：截图直接粘贴、文件拖入或点「上传附件」即上传，引用自动插入正文
+- **图片与附件**：截图直接粘贴、文件拖入或点「上传附件」即上传；附件进入列表，可点「插入正文」加入便签，也能随时取消插入或删除
 - **备份与迁移**：导出通用 JSON / Markdown 文件，可导入其他笔记 app，也能在两种部署之间搬数据；导出文件不含访问密钥
 - **版本可见**：右上角显示版本号与构建 commit，随时核对线上跑的是不是最新代码
 - **私密访问**：单密钥解锁；未设置或仍是示例占位值时会拒绝启动（Workers 版会锁定应用）
@@ -35,7 +35,7 @@
 1. 点击页面顶部的 **Deploy to Cloudflare** 按钮，登录 Cloudflare 账号
 2. 在配置页确认仓库名、Worker 名称，Cloudflare 会**自动创建**所需的 D1 数据库和 R2 存储桶并绑定好
 3. 点击部署，等待 Workers Builds 完成构建（会自动安装前端依赖并生成静态资源）
-4. **部署完成后第一件事**：进入 Cloudflare Dashboard → 你的 Worker → **Settings → Variables and Secrets**，把 `SECRET_KEY` 改成自己的密钥（长度不限，但不能是示例占位值），保存后 Worker 会自动重启
+4. **部署完成后第一件事**：进入 Cloudflare Dashboard → 你的 Worker → **Settings → Variables and Secrets**，把 `SECRET_KEY` 改成自己的密钥（长度不限，但**建议用 `openssl rand -hex 32` 生成随机长串**，不要用生日、单词等短口令；不能是示例占位值），保存后 Worker 会自动重启
 5. 打开 `https://<你的worker名>.<账号子域>.workers.dev`，输入密钥即可使用
 
 > 未完成第 4 步时，应用会主动拒绝访问并提示先设置密钥，不会以公开的示例口令对外开放。数据库表结构在首次请求时自动创建，无需手动执行迁移。
@@ -78,7 +78,7 @@ curl -O https://raw.githubusercontent.com/agesky/jishiben/main/docker-compose.ym
 curl -O https://raw.githubusercontent.com/agesky/jishiben/main/deploy.env.example
 mv deploy.env.example .env
 
-# 2. 编辑 .env，把 SECRET_KEY 改成你自己的密钥（长度不限）
+# 2. 编辑 .env，把 SECRET_KEY 改成你自己的密钥（建议用 openssl rand -hex 32 生成随机长串）
 
 # 3. 启动
 docker compose up -d
@@ -187,6 +187,9 @@ Workers 版直接在 Dashboard 的 **Settings → Domains & Routes** 添加自�
 **忘记密钥怎么办？**
 密钥无法找回（设计如此）。Docker 版编辑 `.env` 换一个新密钥再 `docker compose up -d`；Workers 版在 Dashboard 的 Variables and Secrets 里改。数据都不受影响。
 
+**旧便签里的附件链接还带主密钥吗？**
+新上传的附件已改用按文件派生的只读令牌，链接里不再有主密钥。升级前就存在的旧链接仍是老格式，服务端为兼容历史数据仍会接受；介意的话可轮换 `SECRET_KEY` 止血——但轮换后旧链接会全部失效，相关图片需要重新上传。
+
 **`SECRET_KEY` 该用「密钥」还是「文本」类型？**
 推荐「密钥（Secret）」，值会被加密隐藏。手动改成「文本（Text）」也能正常运行，只是值在 Dashboard 里可见。自动部署对两种类型都不会覆盖。
 
@@ -200,7 +203,7 @@ Docker 版全部在自己的服务器：便签在 SQLite，图片/附件是普�
 不会静默覆盖。保存时后端会核对版本号，发现另一台设备已更新就返回冲突，页面顶部出现提示条，让你选择「保留我的修改」或「使用云端版本」；切走时未保存的内容也会暂存，下次打开这条便签继续选择。
 
 **能防止有人暴力猜测密钥吗？**
-Docker 版内置了每 IP 每分钟的请求限流，配合不易猜测的密钥，在线猜测不现实。Workers 版建议在 Cloudflare Dashboard 的 **Security → WAF → Rate limiting rules** 里给 `/api/*` 加一条限速规则。
+Docker 版内置了每 IP 每分钟的请求限流，配合随机长串密钥，在线猜测不现实；但短口令（生日、常见单词、纯数字）在限流下仍可能被猜出，请务必用 `openssl rand -hex 32` 之类的随机串。Workers 版本身没有代码级限流，建议在 Cloudflare Dashboard 的 **Security → WAF → Rate limiting rules** 里给 `/api/*` 加一条限速规则（如每 IP 每分钟 60 次）。
 
 **两种部署的数据能互通吗？**
 不能直接互通，两者是各自独立的存储。迁移步骤：

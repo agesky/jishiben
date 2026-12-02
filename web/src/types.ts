@@ -17,6 +17,8 @@ export interface UploadedFile {
   mime: string;
   size: number;
   url: string;
+  /** 仅列表接口返回；上传接口的即时响应没有该字段 */
+  created_at?: number;
 }
 
 export type SyncState = 'idle' | 'saving' | 'saved' | 'error';

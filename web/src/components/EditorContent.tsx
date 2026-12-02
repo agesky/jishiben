@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import type { Note } from '../types';
@@ -8,10 +8,8 @@ interface Props {
   preview: boolean;
   onContentChange: (content: string, composing?: boolean) => void;
   onComposingChange: (composing: boolean) => void;
-  /** 统一上传入口：粘贴、拖放、底部「上传附件」按钮共用同一套逻辑 */
+  /** 统一上传入口：粘贴、拖放、底部按钮、附件面板共用 */
   onUpload: (file: File) => void;
-  /** 把「在光标处插入文本」注册给容器，供底部按钮上传成功后复用 */
-  registerInsert: (fn: (text: string) => void) => void;
   uploading: boolean;
   error: string;
 }
@@ -38,45 +36,16 @@ export function EditorContent({
   onContentChange,
   onComposingChange,
   onUpload,
-  registerInsert,
   uploading,
   error,
 }: Props) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
-  // 光标插入需要读最新正文，用 ref 避免注册给容器的回调捕获旧值
-  const contentRef = useRef(note.content);
-  contentRef.current = note.content;
 
   // 编辑态不做 Markdown 解析：每次按键都跑一遍解析器会拖慢输入、打乱 IME 事件时序
   const html = useMemo(
     () => (preview ? renderMarkdown(note.content) : ''),
     [note.content, preview]
   );
-
-  const insertAtCursor = useCallback(
-    (text: string) => {
-      const el = textareaRef.current;
-      if (!el) {
-        onContentChange(contentRef.current + text, false);
-        return;
-      }
-      const start = el.selectionStart;
-      const end = el.selectionEnd;
-      const next = contentRef.current.slice(0, start) + text + contentRef.current.slice(end);
-      onContentChange(next, false);
-      requestAnimationFrame(() => {
-        el.focus();
-        // 组合期间改写光标位置同样会打断输入法
-        if (!composingRef.current) el.selectionStart = el.selectionEnd = start + text.length;
-      });
-    },
-    [onContentChange]
-  );
-
-  useEffect(() => {
-    registerInsert(insertAtCursor);
-  }, [registerInsert, insertAtCursor]);
 
   const handlePaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
@@ -111,9 +80,8 @@ export function EditorContent({
   return (
     <div className="editor-body" onDrop={handleDrop} onDragOver={(e) => e.preventDefault()}>
       <textarea
-        ref={textareaRef}
         className="editor-textarea"
-        placeholder={'在这里随便写点什么…\n\n支持 Markdown，可直接粘贴或拖入图片。'}
+        placeholder={'在这里随便写点什么…\n\n支持 Markdown，粘贴或拖入的图片会进入附件列表。'}
         value={note.content}
         onChange={(e) => onContentChange(e.currentTarget.value, composingRef.current)}
         onCompositionStart={() => {

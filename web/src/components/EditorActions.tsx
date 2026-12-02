@@ -4,7 +4,7 @@ import type { Note, SyncState } from '../types';
 interface Props {
   note: Note;
   sync: SyncState;
-  /** 与粘贴/拖放共用上传逻辑：成功后会把引用插入正文 */
+  /** 与粘贴/拖放共用上传逻辑：成功后附件进入列表，由用户决定是否插入正文 */
   onUpload: (file: File) => void;
   uploading: boolean;
   error: string;

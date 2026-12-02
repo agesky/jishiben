@@ -134,6 +134,21 @@ export const api = {
     return body.file;
   },
 
+  /** 某条便签下的附件列表，URL 使用派生令牌 */
+  async listFiles(noteId: string): Promise<UploadedFile[]> {
+    const res = await fetch(`/api/files?note_id=${encodeURIComponent(noteId)}`, { headers: authHeaders() });
+    const body = await handle(res);
+    return body.files;
+  },
+
+  async deleteFile(id: string): Promise<void> {
+    const res = await fetch(`/api/files/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    await handle(res);
+  },
+
   /** 导出时把附件读取成自包含的 data URI；读取失败返回 null，不阻断整份备份 */
   async fileAsDataUri(url: string): Promise<BackupFile | null> {
     const res = await fetch(url, { headers: authHeaders() });
@@ -157,7 +172,8 @@ export const api = {
   async importNotes(
     notes: ImportNote[]
   ): Promise<{ imported: number; skipped: number; overwritten: number }> {
-    const BATCH = 200;
+    // 与 Workers 版单次导入的 D1 批大小一致，失败时已成功条数才不会少算
+    const BATCH = 100;
     const total = { imported: 0, skipped: 0, overwritten: 0 };
     for (let i = 0; i < notes.length; i += BATCH) {
       const chunk = notes.slice(i, i + BATCH);
