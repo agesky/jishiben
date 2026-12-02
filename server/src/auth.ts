@@ -2,12 +2,11 @@ import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { SECRET_KEY } from './config.js';
 
-/** 使用恒定时间比较防止时序攻击 */
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+/** 先取 SHA-256 摘要再恒定时间比较：长度固定，不泄露密钥长度信息。 */
+export function safeEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hb = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(ha, hb);
 }
 
 /** 校验客户端传来的密钥是否与服务端 SECRET_KEY 一致 */

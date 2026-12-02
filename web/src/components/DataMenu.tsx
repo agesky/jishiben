@@ -3,6 +3,7 @@ import { api } from '../api';
 import {
   inlineAttachments,
   parseBackup,
+  stripFileTokens,
   toBackup,
   toMarkdown,
   type Backup,
@@ -44,15 +45,26 @@ export function DataMenu({ onChanged }: Props) {
     setBusy(true);
     setMessage('');
     try {
-      const list = await api.listNotes();
-      const notes = await Promise.all(list.map((meta) => api.getNote(meta.id)));
+      // 一次取回全文，避免逐条 getNote 的 N+1 请求
+      const notes = await api.listNotesFull();
       let backup: Backup = toBackup(notes, __BUILD_INFO__.version, __BUILD_INFO__.repository);
-      if (includeFiles) backup = await inlineAttachments(backup, api.fileAsDataUri);
+      let failed = 0;
+      if (includeFiles) {
+        const inlined = await inlineAttachments(backup, api.fileAsDataUri);
+        backup = inlined.backup;
+        failed = inlined.failed;
+      }
+      // 无论是否内嵌附件，导出文件里都不允许出现带访问凭证的链接
+      backup = stripFileTokens(backup);
       const text = format === 'json' ? JSON.stringify(backup, null, 2) : toMarkdown(backup);
       const ext = format === 'json' ? 'json' : 'md';
       const mime = format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
       download(text, `jishiben-backup-${new Date().toISOString().slice(0, 10)}.${ext}`, mime);
-      setMessage(`已导出 ${backup.notes.length} 条便签（${format === 'json' ? 'JSON' : 'Markdown'}）`);
+      const label = format === 'json' ? 'JSON' : 'Markdown';
+      setMessage(
+        `已导出 ${backup.notes.length} 条便签（${label}）` +
+          (failed ? `；${failed} 个附件未能内嵌，相关链接已去除访问凭证` : '')
+      );
     } catch (err: any) {
       setMessage(`导出失败：${err?.message || '请重试'}`);
     } finally {
@@ -64,6 +76,11 @@ export function DataMenu({ onChanged }: Props) {
     setBusy(true);
     setMessage('');
     try {
+      // 与服务端 50MB 请求体上限一致，避免超大文件先被读进内存导致标签页卡死
+      if (file.size > 50 * 1024 * 1024) {
+        setMessage('文件超过 50MB，请拆分后再导入');
+        return;
+      }
       const notes = parseBackup(await file.text());
       if (!notes.length) {
         setMessage('文件里没有可导入的便签');

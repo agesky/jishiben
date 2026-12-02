@@ -284,6 +284,17 @@ button { cursor: pointer; }
 .actions-left { display: flex; align-items: center; gap: 12px; }
 .actions-left .btn { padding: 4px 8px; font-size: 12px; }
 .sync-status { display: inline-flex; align-items: center; gap: 6px; }
+.upload-error { color: #d93026; font-size: 12px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- 版本冲突提示 ---------- */
+.conflict-banner {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 20px; background: #fff7e6; border-bottom: 1px solid #f0d9a8;
+  color: #7a5b12; font-size: 13px;
+}
+.conflict-text { min-width: 0; }
+.conflict-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.conflict-actions .btn { padding: 5px 10px; font-size: 12px; white-space: nowrap; }
 
 /* ---------- Toast ---------- */
 .toast {
@@ -332,4 +343,7 @@ button { cursor: pointer; }
   .markdown-preview { padding: 16px; }
   .editor-uploading, .editor-error { left: 16px; }
   .editor-actions { padding-left: 16px; padding-right: 16px; }
+  .conflict-banner { flex-wrap: wrap; padding: 10px 16px; gap: 8px; }
+  .conflict-actions { width: 100%; }
+  .upload-error { max-width: 140px; }
 }

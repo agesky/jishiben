@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { marked } from 'marked';
-import { api } from '../api';
+import DOMPurify from 'dompurify';
 import type { Note } from '../types';
 
 interface Props {
@@ -8,66 +8,75 @@ interface Props {
   preview: boolean;
   onContentChange: (content: string, composing?: boolean) => void;
   onComposingChange: (composing: boolean) => void;
+  /** 统一上传入口：粘贴、拖放、底部「上传附件」按钮共用同一套逻辑 */
+  onUpload: (file: File) => void;
+  /** 把「在光标处插入文本」注册给容器，供底部按钮上传成功后复用 */
+  registerInsert: (fn: (text: string) => void) => void;
+  uploading: boolean;
+  error: string;
 }
 
 marked.setOptions({ breaks: true, gfm: true });
 
-/** 简易清理：去掉 script 标签和内联事件，私密单用户场景足够 */
-function sanitize(html: string): string {
-  return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/\son\w+\s*=\s*"[^"]*"/gi, '')
-    .replace(/\son\w+\s*=\s*'[^']*'/gi, '');
+/**
+ * 预览前消毒。marked 默认原样透传 HTML，也不会拦截 javascript: / data:text/html，
+ * 手写正则无法覆盖未加引号的 onerror、svg onload、iframe srcdoc 等向量，必须交给 DOMPurify。
+ * 同时禁用 style / form / iframe 等标签，避免内联样式注入与表单劫持。
+ */
+function renderMarkdown(source: string): string {
+  return DOMPurify.sanitize(marked.parse(source || '') as string, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['style', 'form', 'iframe', 'object', 'embed', 'svg', 'math', 'input', 'button'],
+    FORBID_ATTR: ['style', 'srcdoc', 'formaction'],
+  });
 }
 
 /** 编辑器正文：Markdown 输入 / 预览，支持粘贴、拖放上传图片 */
-export function EditorContent({ note, preview, onContentChange, onComposingChange }: Props) {
+export function EditorContent({
+  note,
+  preview,
+  onContentChange,
+  onComposingChange,
+  onUpload,
+  registerInsert,
+  uploading,
+  error,
+}: Props) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
-  const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState('');
+  // 光标插入需要读最新正文，用 ref 避免注册给容器的回调捕获旧值
+  const contentRef = useRef(note.content);
+  contentRef.current = note.content;
 
   // 编辑态不做 Markdown 解析：每次按键都跑一遍解析器会拖慢输入、打乱 IME 事件时序
   const html = useMemo(
-    () => (preview ? sanitize(marked.parse(note.content || '') as string) : ''),
+    () => (preview ? renderMarkdown(note.content) : ''),
     [note.content, preview]
   );
 
-  const insertAtCursor = (text: string) => {
-    const el = textareaRef.current;
-    if (!el) {
-      onContentChange(note.content + text, false);
-      return;
-    }
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const next = note.content.slice(0, start) + text + note.content.slice(end);
-    onContentChange(next, false);
-    requestAnimationFrame(() => {
-      el.focus();
-      // 组合期间改写光标位置同样会打断输入法
-      if (!composingRef.current) el.selectionStart = el.selectionEnd = start + text.length;
-    });
-  };
+  const insertAtCursor = useCallback(
+    (text: string) => {
+      const el = textareaRef.current;
+      if (!el) {
+        onContentChange(contentRef.current + text, false);
+        return;
+      }
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const next = contentRef.current.slice(0, start) + text + contentRef.current.slice(end);
+      onContentChange(next, false);
+      requestAnimationFrame(() => {
+        el.focus();
+        // 组合期间改写光标位置同样会打断输入法
+        if (!composingRef.current) el.selectionStart = el.selectionEnd = start + text.length;
+      });
+    },
+    [onContentChange]
+  );
 
-  const upload = async (file: File) => {
-    if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
-      // 非图片文件也支持，作为链接插入
-    }
-    setUploading(true);
-    setError('');
-    try {
-      const uploaded = await api.uploadFile(file, note.id);
-      const md = file.type.startsWith('image/')
-        ? `![${uploaded.name}](${uploaded.url})`
-        : `[${uploaded.name}](${uploaded.url})`;
-      insertAtCursor(`\n${md}\n`);
-    } catch (e: any) {
-      setError(e?.message || '上传失败');
-    } finally {
-      setUploading(false);
-    }
-  };
+  useEffect(() => {
+    registerInsert(insertAtCursor);
+  }, [registerInsert, insertAtCursor]);
 
   const handlePaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
@@ -77,7 +86,7 @@ export function EditorContent({ note, preview, onContentChange, onComposingChang
         const file = item.getAsFile();
         if (file) {
           e.preventDefault();
-          upload(file);
+          onUpload(file);
           return;
         }
       }
@@ -88,7 +97,7 @@ export function EditorContent({ note, preview, onContentChange, onComposingChang
     const files = e.dataTransfer?.files;
     if (!files || files.length === 0) return;
     e.preventDefault();
-    Array.from(files).forEach(upload);
+    Array.from(files).forEach(onUpload);
   };
 
   if (preview) {

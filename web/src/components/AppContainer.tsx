@@ -5,6 +5,7 @@ import { LockScreen } from './LockScreen';
 import { AppHeader } from './AppHeader';
 import { NoteList } from './NoteList';
 import { NoteEditor } from './NoteEditor';
+import { ConflictBanner } from './ConflictBanner';
 
 /**
  * 应用根容器：负责认证门禁 + 整体三栏布局。
@@ -57,6 +58,8 @@ function Workspace({ onLock }: { onLock: () => void }) {
     sync,
     listLoading,
     toast,
+    conflict,
+    resolveConflict,
     searchQuery,
     setSearchQuery,
     selectNote,
@@ -82,6 +85,7 @@ function Workspace({ onLock }: { onLock: () => void }) {
   return (
     <div className="app-shell">
       <AppHeader sync={sync} onNew={handleNew} onLock={onLock} onDataChanged={refreshList} />
+      {conflict && <ConflictBanner conflict={conflict} onResolve={resolveConflict} />}
       <div className="app-body" data-view={mobileView}>
         <aside className="sidebar">
           <NoteList

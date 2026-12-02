@@ -5,6 +5,19 @@ import type { Note, NoteMeta, SyncState } from '../types';
 const SAVE_DELAY = 800; // 编辑防抖时长（毫秒）
 const SEARCH_DELAY = 300; // 搜索防抖时长（毫秒）
 
+export interface Draft {
+  title: string;
+  content: string;
+  version: number;
+}
+
+/** 同一条便签在两台设备同时修改时，保留本地与云端两份内容，交由用户选择 */
+export interface Conflict {
+  noteId: string;
+  local: Draft;
+  remote: Note;
+}
+
 export function useNotes() {
   const [notes, setNotes] = useState<NoteMeta[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -13,19 +26,22 @@ export function useNotes() {
   const [listLoading, setListLoading] = useState(true);
   const [toast, setToast] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [conflict, setConflict] = useState<Conflict | null>(null);
 
   const saveTimer = useRef<number | null>(null);
-  const draftRef = useRef<{ title: string; content: string; version: number } | null>(null);
+  const draftRef = useRef<Draft | null>(null);
   const activeIdRef = useRef<string | null>(null);
   const activeNoteRef = useRef<Note | null>(null);
   const notesRef = useRef<NoteMeta[]>([]);
   const queryRef = useRef('');
   /** 输入法（IME）是否正在组合：组合期间禁止保存与服务端回写，避免打断拼音输入 */
   const composingRef = useRef(false);
-  /** 是否有未保存的本地草稿：没有时不发无谓的强制保存请求 */
+  /** 是否有未保存的本地草稿：没有时不发无谓的保存请求 */
   const dirtyRef = useRef(false);
   const searchReady = useRef(false);
   const toastTimer = useRef<number | null>(null);
+  /** 已切走的便签若发生版本冲突，暂存起来，下次打开时再让用户选择 */
+  const pendingConflicts = useRef<Map<string, Conflict>>(new Map());
 
   useEffect(() => {
     activeIdRef.current = activeId;
@@ -119,16 +135,21 @@ export function useNotes() {
     };
   }, [activeId, showToast]);
 
+  /**
+   * 保存当前草稿。
+   * - force：用户显式选择「保留我的修改」时才使用，绕过版本检查；
+   * - flush：切换便签 / 新建时调用，跳过 IME 组合检查（用户已离开输入框），但仍带版本检查。
+   */
   const performSave = useCallback(
-    async (force = false) => {
+    async (options: { force?: boolean; flush?: boolean } = {}) => {
       // 组合未结束时绝不保存：此时发出去的是拼音串，且服务端回写会打断输入
-      if (composingRef.current && !force) return;
+      if (composingRef.current && !options.flush) return;
       const id = activeIdRef.current;
       const draft = draftRef.current;
       if (!id || !draft) return;
       setSync('saving');
       try {
-        const saved = await api.updateNote(id, { ...draft, ...(force ? { force: true } : {}) });
+        const saved = await api.updateNote(id, { ...draft, ...(options.force ? { force: true } : {}) });
         // 只同步服务端的版本号与时间，绝不把返回的 title/content 写回本地：
         // 网络往返期间用户通常还在继续输入，写回旧内容会覆盖新输入、打断 IME 组合。
         // 同时校验仍停留在这条便签，避免晚到的响应污染已切换的新便签。
@@ -144,27 +165,60 @@ export function useNotes() {
         }
         void refreshList();
       } catch (err: any) {
-        if (activeIdRef.current !== id) return; // 已切走，忽略这条便签的失败
         if (err?.status === 409 && err.body?.note) {
-          if (composingRef.current) {
-            // 组合中不能用远端内容覆盖 DOM，等这次输入结束后由下一次保存处理
-            showToast('检测到其他设备修改，输入结束后会重新保存');
-            setSync('error');
-            return;
-          }
+          // 不再用远端内容静默覆盖本地输入：两份都留着，让用户决定。
+          // 即使已经切走也暂存，避免本地草稿无声丢失。
           const remote = err.body.note as Note;
-          draftRef.current = { title: remote.title, content: remote.content, version: remote.version };
-          activeNoteRef.current = remote;
-          setActiveNote(remote);
-          showToast('检测到其他设备修改，已同步为最新版本');
-          setSync('saved');
-        } else {
-          setSync('error');
-          showToast(err?.message || '保存失败，稍后重试');
+          const local = draftRef.current ? { ...draftRef.current } : { ...draft };
+          const c: Conflict = { noteId: id, local, remote };
+          pendingConflicts.current.set(id, c);
+          if (activeIdRef.current === id) {
+            // 组合中不能改动 DOM，等输入结束后再展示选择条
+            if (!composingRef.current) setConflict(c);
+            setSync('error');
+          }
+          showToast('检测到其他设备修改，请选择保留哪一份');
+          return;
         }
+        if (activeIdRef.current !== id) return; // 已切走，忽略这条便签的失败
+        setSync('error');
+        showToast(err?.message || '保存失败，稍后重试');
       }
     },
     [refreshList, showToast]
+  );
+
+  /** 冲突处理：用户显式选择后才允许 force 覆盖，否则用云端版本替换本地 */
+  const resolveConflict = useCallback(
+    (mode: 'mine' | 'remote') => {
+      const current = conflict;
+      if (!current) return;
+      pendingConflicts.current.delete(current.noteId);
+      setConflict(null);
+      if (activeIdRef.current !== current.noteId) return;
+
+      if (mode === 'remote') {
+        const remote = current.remote;
+        draftRef.current = { title: remote.title, content: remote.content, version: remote.version };
+        activeNoteRef.current = remote;
+        dirtyRef.current = false;
+        setActiveNote(remote);
+        setSync('saved');
+        showToast('已切换为云端版本');
+      } else {
+        const local = current.local;
+        draftRef.current = { ...local };
+        dirtyRef.current = true;
+        setActiveNote((prev) =>
+          prev && prev.id === current.noteId
+            ? { ...prev, title: local.title, content: local.content, version: current.remote.version }
+            : prev
+        );
+        void performSave({ force: true, flush: true });
+        showToast('已保留你的修改');
+      }
+    },
+    [conflict, performSave, showToast]
   );
 
   /** 输入法组合开始 / 结束：开始时撤销上一段输入遗留的待保存任务 */
@@ -192,7 +246,7 @@ export function useNotes() {
         saveTimer.current = null;
         return;
       }
-      saveTimer.current = window.setTimeout(() => performSave(false), SAVE_DELAY);
+      saveTimer.current = window.setTimeout(() => performSave(), SAVE_DELAY);
     },
     [performSave]
   );
@@ -206,11 +260,12 @@ export function useNotes() {
           window.clearTimeout(saveTimer.current);
           saveTimer.current = null;
         }
-        void performSave(true);
+        void performSave({ flush: true });
       }
       draftRef.current = null;
       activeIdRef.current = id;
       setActiveId(id);
+      setConflict(pendingConflicts.current.get(id) ?? null);
     },
     [performSave]
   );
@@ -221,7 +276,7 @@ export function useNotes() {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    const pending = dirtyRef.current ? performSave(true) : Promise.resolve();
+    const pending = dirtyRef.current ? performSave({ flush: true }) : Promise.resolve();
     try {
       const [, created] = await Promise.all([pending, api.createNote()]);
       activeNoteRef.current = created;
@@ -230,11 +285,14 @@ export function useNotes() {
       activeIdRef.current = created.id;
       setActiveNote(created);
       setActiveId(created.id);
+      setConflict(null);
       setSync('saved');
       void refreshList();
     } catch (err: any) {
       setSync('error');
       showToast(err?.message || '新建失败，请重试');
+      // 创建可能已经成功、只是保存旧草稿出错，刷新列表避免新便签要等下一轮轮询才出现
+      void refreshList();
     }
   }, [performSave, refreshList, showToast]);
 
@@ -247,6 +305,8 @@ export function useNotes() {
       notesRef.current = next;
       setNotes(next);
       showToast('已删除');
+      pendingConflicts.current.delete(id);
+      if (conflict?.noteId === id) setConflict(null);
 
       if (id === activeIdRef.current) {
         draftRef.current = null;
@@ -281,7 +341,7 @@ export function useNotes() {
         showToast('删除失败，已恢复');
       }
     },
-    [refreshList, showToast]
+    [conflict, refreshList, showToast]
   );
 
   return {
@@ -296,6 +356,8 @@ export function useNotes() {
     selectNote,
     updateDraft,
     setComposing,
+    conflict,
+    resolveConflict,
     newNote,
     removeNote,
     refreshList,

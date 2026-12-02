@@ -15,8 +15,8 @@ server {
     ssl_certificate     /etc/letsencrypt/live/your-domain.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/your-domain.com/privkey.pem;
 
-    # 限制上传大小，需 >= 后端 MAX_FILE_SIZE
-    client_max_body_size 25m;
+    # 需 >= 后端请求体上限（导入备份的 JSON 上限为 50MB），否则大备份会先被 nginx 拦下
+    client_max_body_size 60m;
 
     location / {
         proxy_pass http://127.0.0.1:3001;

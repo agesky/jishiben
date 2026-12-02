@@ -4,6 +4,12 @@ import { formatLocalDateTime } from './utils/format';
 
 const SECRET_KEY = 'cloud-notes:secret';
 
+/** 服务端配置的单文件大小上限：verify() 时从 /api/health 取回，取不到用 20MB 兜底 */
+let maxFileSize = 20 * 1024 * 1024;
+export function getMaxFileSize(): number {
+  return maxFileSize;
+}
+
 export function getSecret(): string | null {
   return localStorage.getItem(SECRET_KEY);
 }
@@ -52,6 +58,12 @@ async function handle(res: Response): Promise<any> {
 export const api = {
   async verify(): Promise<boolean> {
     const res = await fetch('/api/health', { headers: authHeaders() });
+    if (res.ok) {
+      const body = await res.json().catch(() => ({}));
+      if (typeof body?.maxFileSize === 'number' && body.maxFileSize > 0) {
+        maxFileSize = body.maxFileSize;
+      }
+    }
     return res.ok;
   },
 
@@ -60,6 +72,13 @@ export const api = {
     const q = query?.trim();
     const url = q ? `/api/notes?q=${encodeURIComponent(q)}` : '/api/notes';
     const res = await fetch(url, { headers: authHeaders() });
+    const body = await handle(res);
+    return body.notes;
+  },
+
+  /** 导出专用：一次取回全部便签正文，避免逐条 getNote 的 N+1 请求 */
+  async listNotesFull(): Promise<Note[]> {
+    const res = await fetch('/api/notes?full=1', { headers: authHeaders() });
     const body = await handle(res);
     return body.notes;
   },
@@ -134,15 +153,32 @@ export const api = {
     };
   },
 
-  /** 批量导入（前端已把 JSON / Markdown 统一解析成 ImportNote[]） */
+  /** 批量导入：分批提交，单批控制在 Workers 版 D1 子请求上限内；失败时告知已成功导入的条数 */
   async importNotes(
     notes: ImportNote[]
   ): Promise<{ imported: number; skipped: number; overwritten: number }> {
-    const res = await fetch('/api/import', {
-      method: 'POST',
-      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ notes, mode: 'skip' }),
-    });
-    return handle(res);
+    const BATCH = 200;
+    const total = { imported: 0, skipped: 0, overwritten: 0 };
+    for (let i = 0; i < notes.length; i += BATCH) {
+      const chunk = notes.slice(i, i + BATCH);
+      let part: any;
+      try {
+        const res = await fetch('/api/import', {
+          method: 'POST',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes: chunk, mode: 'skip' }),
+        });
+        part = await handle(res);
+      } catch (e: any) {
+        const err: any = new Error(
+          `${e?.message || '导入失败'}（已有 ${total.imported} 条成功导入，可去掉这部分后重试剩余数据）`
+        );
+        throw err;
+      }
+      total.imported += part.imported ?? 0;
+      total.skipped += part.skipped ?? 0;
+      total.overwritten += part.overwritten ?? 0;
+    }
+    return total;
   },
 };

@@ -31,11 +31,10 @@ interface FileRow {
   created_at: number;
 }
 
-/* 未修改的占位密钥（或明显是示例值），视为"未配置"，应用锁定直到部署者设置真实密钥。
- * 用前缀匹配，覆盖 CHANGE_ME / change-me-to-... 等各种占位写法。 */
+/* 未修改的占位密钥、示例值或过短密钥，视为「未配置」，应用锁定直到部署者设置真实密钥。 */
 function isPlaceholder(secret: string): boolean {
   const s = secret.trim().toLowerCase();
-  return !s || /^(change[-_]?me|please[-_]?change[-_]?me|your[-_]?secret|replace[-_]?me)/.test(s);
+  return !s || s.length < 16 || /^(change[-_]?me|please[-_]?change[-_]?me|your[-_]?secret|replace[-_]?me)/.test(s);
 }
 
 /** 单个上传文件大小上限，单位 MB（变量 MAX_FILE_SIZE，默认 20）。
@@ -49,12 +48,52 @@ function parseMaxFileSize(raw: string): number {
 /* ------------------------------------------------------------------ */
 /* 工具                                                                 */
 /* ------------------------------------------------------------------ */
-/** 恒定时间字符串比较，防时序攻击 */
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
+const encoder = new TextEncoder();
+
+function base64url(bytes: Uint8Array): string {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** 先取 SHA-256 摘要再比较：长度固定，不泄露密钥长度信息。 */
+async function safeEqual(a: string, b: string): Promise<boolean> {
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(a)),
+    crypto.subtle.digest('SHA-256', encoder.encode(b)),
+  ]);
+  const da = new Uint8Array(ha);
+  const db = new Uint8Array(hb);
   let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  for (let i = 0; i < da.length; i++) diff |= da[i] ^ db[i];
   return diff === 0;
+}
+
+/** 文件只读令牌：用主密钥对文件 id 做 HMAC 派生。
+ *  URL 里不再出现主密钥；令牌只对这一个文件的读取接口有效，且不含过期时间，
+ *  便签里保存的图片链接可以长期正常显示。旧链接里的主密钥仍兼容，属于过渡期兼容。 */
+async function fileToken(secret: string, id: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(`jishiben:file:${id}`));
+  return base64url(new Uint8Array(sig)).slice(0, 32);
+}
+
+/** 允许 inline 展示的类型，其余一律附件下载；image/svg+xml 能携带脚本，故意排除。 */
+const INLINE_MIME =
+  /^(image\/(png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff)|video\/(mp4|webm|ogg|quicktime)|audio\/(mpeg|mp4|ogg|wav|webm|aac|flac)|application\/pdf)$/i;
+/** 无论客户端自报什么 MIME，这些扩展名都强制当作二进制附件 */
+const DANGEROUS_EXT = /\.(html?|xhtml|shtml|svg|svgz|xml|js|mjs|cjs|jsp|php|phtml|hta|swf)$/i;
+
+function fileResponseMeta(name: string, mime: string): { contentType: string; inline: boolean } {
+  const dangerous = DANGEROUS_EXT.test(name);
+  const inline = !dangerous && INLINE_MIME.test(mime);
+  return { contentType: inline ? mime : 'application/octet-stream', inline };
 }
 
 /** 惰性建表：一键部署 / 新建 D1 后首次请求自动完成初始化。
@@ -103,9 +142,16 @@ function ensureSchema(db: D1Database): Promise<void> {
 /* ------------------------------------------------------------------ */
 const app = new Hono<{ Bindings: Env }>();
 
-/** 统一鉴权中间件：Authorization: Bearer <key>，文件读取兼容 ?token=
- *  SECRET_KEY 无论配置为 Secret（密钥）还是 Text（文本）类型，env 中都可读取为字符串，
- *  这里统一转成字符串处理，避免 Text 类型被解析成 JSON 数字时报错。 */
+/** API 统一响应头。静态资源由 Workers Static Assets 托管，其安全头由构建产物里的 _headers 提供。 */
+app.use('*', async (c, next) => {
+  await next();
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Referrer-Policy', 'no-referrer');
+  c.header('X-Frame-Options', 'DENY');
+});
+
+/** 统一鉴权中间件：Authorization: Bearer <key>；文件读取兼容 ?token= 只读令牌。
+ *  SECRET_KEY 无论配置为 Secret（密钥）还是 Text（文本）类型，env 中都可读取为字符串。 */
 app.use('/api/*', async (c, next) => {
   try {
     await ensureSchema(c.env.DB);
@@ -123,21 +169,35 @@ app.use('/api/*', async (c, next) => {
   }
 
   const header = c.req.header('Authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : (c.req.query('token') ?? '');
-  if (!token || !safeEqual(token, secret)) {
-    return c.json({ error: 'UNAUTHORIZED', message: '访问密钥无效' }, 401);
+  const provided = header.startsWith('Bearer ') ? header.slice(7).trim() : (c.req.query('token') ?? '');
+  let allowed = !!provided && (await safeEqual(provided, secret));
+  if (!allowed && provided && c.req.method === 'GET') {
+    // 图片 <img> 无法设置 Authorization 头，允许每文件派生的只读令牌
+    const match = /^\/api\/files\/([^/]+)$/.exec(new URL(c.req.url).pathname);
+    if (match) {
+      allowed = await safeEqual(provided, await fileToken(secret, decodeURIComponent(match[1])));
+    }
   }
+  if (!allowed) return c.json({ error: 'UNAUTHORIZED', message: '访问密钥无效' }, 401);
   await next();
 });
 
-/* ---------- 健康检查：前端用它校验密钥 ---------- */
-app.get('/api/health', (c) => c.json({ ok: true, serverTime: Date.now() }));
+/* ---------- 健康检查：前端校验密钥并取回上传大小限制 ---------- */
+app.get('/api/health', (c) =>
+  c.json({
+    ok: true,
+    serverTime: Date.now(),
+    maxFileSize: parseMaxFileSize(String(c.env.MAX_FILE_SIZE ?? '')),
+  })
+);
 
 /* ---------- 便签 CRUD ---------- */
 app.get('/api/notes', async (c) => {
   const q = (c.req.query('q') ?? '').trim();
-  const base =
-    'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes';
+  const full = c.req.query('full') === '1';
+  const base = full
+    ? 'SELECT * FROM notes'
+    : 'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes';
   // 用 instr() 做字面量匹配，避免 LIKE 通配符被当作搜索语法；lower() 让英文不区分大小写
   const stmt = q
     ? c.env.DB.prepare(
@@ -187,22 +247,33 @@ app.put('/api/notes/:id', async (c) => {
   const t = Date.now();
   const nextVersion = existing.version + 1;
 
-  await c.env.DB.prepare(
-    'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ?'
-  ).bind(title, content, t, nextVersion, id).run();
+  // 原子化的比较并交换：版本号写进 WHERE，避免「先查后写」的 TOCTOU 导致静默覆盖
+  const r = await c.env.DB.prepare(
+    'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ? AND version = ?'
+  ).bind(title, content, t, nextVersion, id, existing.version).run();
+  if ((r.meta.changes ?? 0) === 0) {
+    const latest = await c.env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first<NoteRow>();
+    return c.json(
+      { error: 'VERSION_CONFLICT', message: '该便签已在其他设备更新', note: latest ?? existing },
+      409
+    );
+  }
 
   return c.json({ note: { ...existing, title, content, updated_at: t, version: nextVersion } });
 });
 
 app.delete('/api/notes/:id', async (c) => {
   const id = c.req.param('id');
+  // 先确认便签存在，避免删除请求对不存在的 id 也产生副作用
+  if (!(await c.env.DB.prepare('SELECT 1 FROM notes WHERE id = ?').bind(id).first())) {
+    return c.json({ error: 'NOT_FOUND', message: '便签不存在' }, 404);
+  }
   const { results } = await c.env.DB.prepare('SELECT stored_name FROM files WHERE note_id = ?').bind(id).all<{
     stored_name: string;
   }>();
   for (const f of results) await c.env.FILES.delete(f.stored_name);
   await c.env.DB.prepare('DELETE FROM files WHERE note_id = ?').bind(id).run();
-  const r = await c.env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run();
-  if ((r.meta.changes ?? 0) === 0) return c.json({ error: 'NOT_FOUND', message: '便签不存在' }, 404);
+  await c.env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run();
   return c.json({ ok: true });
 });
 
@@ -220,7 +291,7 @@ app.post('/api/import', async (c) => {
   const t = Date.now();
   const num = (value: any, fallback: number): number =>
     typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-  const notes = raw.map((item: any) => ({
+  const mapped = raw.map((item: any) => ({
     id: typeof item?.id === 'string' && item.id ? item.id : crypto.randomUUID(),
     title: typeof item?.title === 'string' ? item.title : '',
     content: typeof item?.content === 'string' ? item.content : '',
@@ -228,32 +299,51 @@ app.post('/api/import', async (c) => {
     updated_at: num(item?.updated_at, t),
     version: Math.max(1, Math.floor(num(item?.version, 1))),
   }));
+  // 同一批里出现重复 id 时保留最后一条，避免 batch 内主键冲突
+  const notes = Array.from(new Map(mapped.map((n) => [n.id, n])).values());
 
-  const find = c.env.DB.prepare('SELECT id FROM notes WHERE id = ?');
-  const insert = c.env.DB.prepare(
-    'INSERT INTO notes (id, title, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?)'
-  );
-  const update = c.env.DB.prepare(
-    'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ?'
-  );
+  const insertSql =
+    'INSERT INTO notes (id, title, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?)';
+  const updateSql = 'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ?';
   let imported = 0;
   let skipped = 0;
   let overwritten = 0;
-  for (const note of notes) {
-    const existing = await find.bind(note.id).first();
-    if (existing) {
-      if (mode === 'skip') {
-        skipped++;
-        continue;
+
+  // D1 单次请求有子请求上限：分批 + db.batch() 原子写入，避免大备份中途失败留下半导入状态
+  const BATCH = 100;
+  for (let i = 0; i < notes.length; i += BATCH) {
+    const slice = notes.slice(i, i + BATCH);
+    const placeholders = slice.map(() => '?').join(',');
+    const found = await c.env.DB.prepare(`SELECT id FROM notes WHERE id IN (${placeholders})`)
+      .bind(...slice.map((n) => n.id))
+      .all<{ id: string }>();
+    const existing = new Set(found.results.map((r) => r.id));
+    const statements: D1PreparedStatement[] = [];
+    for (const note of slice) {
+      if (existing.has(note.id)) {
+        if (mode === 'skip') {
+          skipped++;
+          continue;
+        }
+        statements.push(
+          c.env.DB.prepare(updateSql).bind(note.title, note.content, note.updated_at, note.version, note.id)
+        );
+        overwritten++;
+      } else {
+        statements.push(
+          c.env.DB.prepare(insertSql).bind(
+            note.id,
+            note.title,
+            note.content,
+            note.created_at,
+            note.updated_at,
+            note.version
+          )
+        );
+        imported++;
       }
-      await update.bind(note.title, note.content, note.updated_at, note.version, note.id).run();
-      overwritten++;
-    } else {
-      await insert
-        .bind(note.id, note.title, note.content, note.created_at, note.updated_at, note.version)
-        .run();
-      imported++;
     }
+    if (statements.length) await c.env.DB.batch(statements);
   }
   return c.json({ imported, skipped, overwritten, total: notes.length });
 });
@@ -282,7 +372,8 @@ app.post('/api/files', async (c) => {
     'INSERT INTO files (id, stored_name, original_name, mime_type, size, note_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
   ).bind(id, key, file.name, file.type || 'application/octet-stream', file.size, noteId, Date.now()).run();
 
-  const token = encodeURIComponent((c.req.header('Authorization') ?? '').slice(7));
+  const secret = String(c.env.SECRET_KEY ?? '').trim();
+  const token = await fileToken(secret, id);
   return c.json(
     { file: { id, name: file.name, mime: file.type, size: file.size, url: `/api/files/${id}?token=${token}` } },
     201
@@ -297,8 +388,16 @@ app.get('/api/files/:id', async (c) => {
 
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
-  headers.set('Content-Type', row.mime_type);
-  headers.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(row.original_name)}`);
+  const { contentType, inline } = fileResponseMeta(row.original_name, row.mime_type);
+  headers.set('Content-Type', contentType);
+  headers.set(
+    'Content-Disposition',
+    `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.original_name)}`
+  );
+  headers.set('X-Content-Type-Options', 'nosniff');
+  // 纵深防御：即使有人上传了 HTML，同源打开也执行不了脚本
+  headers.set('Content-Security-Policy', "default-src 'none'; sandbox; form-action 'none'; base-uri 'none'");
+  headers.set('Referrer-Policy', 'no-referrer');
   return new Response(obj.body, { headers });
 });
 

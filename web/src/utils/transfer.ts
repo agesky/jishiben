@@ -7,7 +7,8 @@ import type { Note } from '../types';
  *  - 时间统一用 ISO 8601 字符串，不用内部毫秒时间戳；
  *  - 正文字段 content 就是 Markdown 原文，不做任何私有转义；
  *  - 附件用 RFC 2397 data URI 内嵌，文件自包含、不依赖原实例；
- *  - 字段名语义直白（title / content / created_at ...），任何脚本都能直接读。
+ *  - 字段名语义直白（title / content / created_at ...），任何脚本都能直接读；
+ *  - 导出的文件绝不包含访问凭证（附件 URL 的 token 一律剥离）。
  */
 export interface BackupFile {
   name: string;
@@ -45,6 +46,12 @@ export interface ImportNote {
   version: number;
 }
 
+export interface InlineResult {
+  backup: Backup;
+  /** 读取失败的附件数量（其凭证已从正文中移除） */
+  failed: number;
+}
+
 const NOTE_MARKER = /<!--\s*jishiben:note\s+(\{[\s\S]*?\})\s*-->/g;
 
 /** Markdown 正文中上传附件的引用形式：/api/files/<id>?token=... */
@@ -72,12 +79,25 @@ export function toBackup(notes: Note[], appVersion: string, repository: string):
   };
 }
 
-/** 把正文里的附件链接替换成 data URI，让导出文件自包含、可离线导入其他 app。 */
+/** 剥离正文里所有附件 URL 的查询串（token）。导出文件绝不携带访问凭证。 */
+export function stripFileTokens(backup: Backup): Backup {
+  return {
+    ...backup,
+    notes: backup.notes.map((note) => ({
+      ...note,
+      content: note.content.replace(fileUrl(), (url) => url.split('?')[0]),
+    })),
+  };
+}
+
+/** 把正文里的附件链接替换成 data URI，让导出文件自包含、可离线导入其他 app。
+ *  单个附件读取失败时也要把带凭证的 URL 换成不含 token 的路径，避免密钥随备份外泄。 */
 export async function inlineAttachments(
   backup: Backup,
   load: (url: string) => Promise<BackupFile | null>
-): Promise<Backup> {
+): Promise<InlineResult> {
   const cache = new Map<string, BackupFile | null>();
+  let failed = 0;
   const notes = await Promise.all(
     backup.notes.map(async (note) => {
       const urls = Array.from(new Set(note.content.match(fileUrl()) ?? []));
@@ -87,18 +107,23 @@ export async function inlineAttachments(
       for (const url of urls) {
         if (!cache.has(url)) cache.set(url, await load(url));
         const file = cache.get(url);
-        if (!file) continue;
-        content = content.split(url).join(file.data);
-        files.push(file);
+        if (file) {
+          content = content.split(url).join(file.data);
+          files.push(file);
+        } else {
+          content = content.split(url).join(url.split('?')[0]);
+          failed++;
+        }
       }
-      return files.length ? { ...note, content, files } : note;
+      return files.length ? { ...note, content, files } : { ...note, content };
     })
   );
-  return { ...backup, notes };
+  return { backup: { ...backup, notes }, failed };
 }
 
 /** 导出为通用 Markdown 单文件：标准 YAML front matter + 每条便签一个 # 标题块。
- *  元数据放在 HTML 注释里，普通 Markdown 编辑器会忽略它但信息不丢失。 */
+ *  元数据放在 HTML 注释里，普通 Markdown 编辑器会忽略它但信息不丢失。
+ *  meta 中的 > 编码成 \u003e，避免标题里的 "-->"" 提前闭合 HTML 注释。 */
 export function toMarkdown(backup: Backup): string {
   const head = [
     '---',
@@ -116,8 +141,11 @@ export function toMarkdown(backup: Backup): string {
       updated_at: note.updated_at,
       version: note.version,
     };
-    const json = JSON.stringify(meta).replace(/\s+/g, ' ');
-    return `<!-- jishiben:note ${json} -->\n\n# ${note.title || '无标题'}\n\n${note.content.trimEnd()}\n`;
+    // 不再压缩空白：标题里的连续空格原样保留；JSON.stringify 已把换行转义成 \n
+    const json = JSON.stringify(meta).replace(/>/g, '\\u003e');
+    // 标题行只做显示用，换行折成空格；真实标题以 meta 为准，往返无损
+    const heading = (note.title || '无标题').replace(/\s*\r?\n\s*/g, ' ');
+    return `<!-- jishiben:note ${json} -->\n\n# ${heading}\n\n${note.content.trimEnd()}\n`;
   });
   return head + blocks.join('\n---\n\n');
 }
@@ -180,9 +208,19 @@ function normalizeNote(raw: any, index: number): ImportNote {
   };
 }
 
+/** 只在开头确实是 YAML front matter（含 key: value 行）时剥离，
+ *  避免把以 --- 开头的正文当成元数据吃掉。 */
+function stripFrontMatter(text: string): string {
+  const plain = text.replace(/^\uFEFF/, '');
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(plain);
+  if (match && /^[A-Za-z_][\w-]*\s*:/m.test(match[1])) {
+    return plain.slice(match[0].length);
+  }
+  return plain;
+}
+
 function parseMarkdown(text: string): ImportNote[] {
-  // 剥掉 YAML front matter，避免它被当成一条便签
-  const body = text.replace(/^\uFEFF?---\s*\n[\s\S]*?\n---\s*\n?/, '');
+  const body = stripFrontMatter(text);
   const markers = Array.from(body.matchAll(NOTE_MARKER));
 
   if (markers.length) {
@@ -218,11 +256,19 @@ function parseMarkdown(text: string): ImportNote[] {
       .filter((n) => n.title || n.content);
   }
 
-  // 通用 Markdown（从别的项目 / app 导出）：按水平分隔线切块，每块首个标题作为便签名
-  const chunks = body
-    .split(/^\s*---+\s*$/m)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  // 通用 Markdown（从别的项目 / app 导出）：
+  // 只有「后面紧跟标题」的水平线才当作便签分界，正文中间的水平线保留为内容。
+  const parts = body.split(/^\s*---+\s*$/m);
+  const chunks: string[] = [];
+  for (const part of parts) {
+    const piece = part.trim();
+    if (!piece) continue;
+    if (chunks.length === 0 || /^#{1,6}\s+\S/.test(piece)) {
+      chunks.push(piece);
+    } else {
+      chunks[chunks.length - 1] += '\n\n---\n\n' + piece;
+    }
+  }
   return chunks.map((chunk, i) => {
     const heading = chunk.match(/^#{1,6}\s+([^\n]*)\n?/);
     return normalizeNote(

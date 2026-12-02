@@ -49,6 +49,16 @@ const buildInfo = {
   repository: 'https://github.com/agesky/jishiben',
 };
 
+/** Workers Static Assets / Pages 的响应头配置文件。
+ *  CSP 是 XSS 的最后一道防线：内联事件处理器与 javascript: 链接都执行不了；
+ *  no-referrer 防止页面 URL（含附件令牌）经 Referer 外泄。 */
+const SECURITY_HEADERS = `/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+`;
+
 /** 把构建信息写成静态文件 /version.json：无需登录、无需打开页面，
  *  直接 curl 就能拿到线上版本，与 GitHub 仓库的最新 commit 对比。 */
 function buildInfoPlugin(): Plugin {
@@ -59,6 +69,11 @@ function buildInfoPlugin(): Plugin {
         type: 'asset',
         fileName: 'version.json',
         source: JSON.stringify(buildInfo, null, 2) + '\n',
+      });
+      this.emitFile({
+        type: 'asset',
+        fileName: '_headers',
+        source: SECURITY_HEADERS,
       });
     },
   };

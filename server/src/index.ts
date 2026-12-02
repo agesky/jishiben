@@ -1,15 +1,52 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
-import cors from 'cors';
+import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, MAX_FILE_SIZE, UPLOAD_DIR, WEB_DIST } from './config.js';
+import { PORT, MAX_FILE_SIZE, UPLOAD_DIR, WEB_DIST, SECRET_KEY } from './config.js';
 import { db, type NoteRow, type FileRow } from './db.js';
-import { requireAuth, isValidSecret } from './auth.js';
+import { requireAuth, isValidSecret, safeEqual } from './auth.js';
 
 const app = express();
-app.use(cors());
+
+/* ------------------------------------------------------------------ */
+/* 安全响应头                                                          */
+/* ------------------------------------------------------------------ */
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', CSP);
+  next();
+});
+
+// 密钥是唯一的认证凭据：限制在线猜测速率。前后端同源部署（开发时 Vite 代理 /api），
+// 不需要 CORS；限额取宽松值，避免多设备轮询 + 自动保存被误伤。
+app.use(
+  '/api',
+  rateLimit({
+    windowMs: 60_000,
+    limit: 300,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'RATE_LIMITED', message: '请求过于频繁，请稍后再试' },
+  })
+);
+
 // 导入备份可能内嵌附件 data URI，放宽请求体上限
 app.use(express.json({ limit: '50mb' }));
 
@@ -19,22 +56,48 @@ app.use(express.json({ limit: '50mb' }));
 const now = () => Date.now();
 const uid = () => crypto.randomUUID();
 
+/** 文件只读令牌：用主密钥对文件 id 做 HMAC 派生。
+ *  URL 里不再出现主密钥；令牌只对这一个文件的读取接口有效，且不含过期时间，
+ *  便签里保存的图片链接可以长期正常显示。旧链接里的主密钥仍兼容，属于过渡期兼容。 */
+function fileToken(id: string): string {
+  return crypto
+    .createHmac('sha256', SECRET_KEY)
+    .update(`jishiben:file:${id}`)
+    .digest('base64url')
+    .slice(0, 32);
+}
+
+/** 允许在浏览器里 inline 展示的类型，其余一律作为附件下载。
+ *  image/svg+xml 可以携带脚本，故意不列入白名单。 */
+const INLINE_MIME =
+  /^(image\/(png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff)|video\/(mp4|webm|ogg|quicktime)|audio\/(mpeg|mp4|ogg|wav|webm|aac|flac)|application\/pdf)$/i;
+/** 无论客户端自报什么 MIME，这些扩展名都强制当作二进制附件 */
+const DANGEROUS_EXT = /\.(html?|xhtml|shtml|svg|svgz|xml|js|mjs|cjs|jsp|php|phtml|hta|swf)$/i;
+
+function fileResponseMeta(name: string, mime: string): { contentType: string; inline: boolean } {
+  const dangerous = DANGEROUS_EXT.test(name);
+  const inline = !dangerous && INLINE_MIME.test(mime);
+  return { contentType: inline ? mime : 'application/octet-stream', inline };
+}
+
 /* ------------------------------------------------------------------ */
-/* 认证健康检查：前端用它判断密钥是否正确                             */
+/* 认证健康检查：前端用它判断密钥是否正确，并取回上传大小限制          */
 /* ------------------------------------------------------------------ */
 app.get('/api/health', requireAuth, (_req: Request, res: Response) => {
-  res.json({ ok: true, serverTime: now() });
+  res.json({ ok: true, serverTime: now(), maxFileSize: MAX_FILE_SIZE });
 });
 
 /* ------------------------------------------------------------------ */
 /* 便签 CRUD                                                            */
 /* ------------------------------------------------------------------ */
 
-// 列表：只返回元数据，不含正文，减小体积；带 q 时按标题 + 全文检索
+// 列表：默认只返回元数据；full=1 时返回全文（导出用，避免 N+1 请求）
 app.get('/api/notes', requireAuth, (req: Request, res: Response) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-  const base =
-    'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes';
+  const full = req.query.full === '1';
+  const base = full
+    ? 'SELECT * FROM notes'
+    : 'SELECT id, title, substr(content, 1, 120) AS excerpt, created_at, updated_at, version FROM notes';
   // 用 instr() 做字面量匹配，避免 LIKE 通配符被当作搜索语法；lower() 让英文不区分大小写
   const rows = (q
     ? db
@@ -94,9 +157,20 @@ app.put('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
   const t = now();
   const nextVersion = existing.version + 1;
 
-  db.prepare(
-    'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ?'
-  ).run(title, content, t, nextVersion, existing.id);
+  // 原子化的比较并交换：版本号写进 WHERE，避免「先查后写」的 TOCTOU 导致静默覆盖
+  const result = db
+    .prepare(
+      'UPDATE notes SET title = ?, content = ?, updated_at = ?, version = ? WHERE id = ? AND version = ?'
+    )
+    .run(title, content, t, nextVersion, existing.id, existing.version);
+  if (result.changes === 0) {
+    const latest = db.prepare('SELECT * FROM notes WHERE id = ?').get(req.params.id) as NoteRow | undefined;
+    return res.status(409).json({
+      error: 'VERSION_CONFLICT',
+      message: '该便签已在其他设备更新',
+      note: latest ?? existing,
+    });
+  }
 
   res.json({
     note: { ...existing, title, content, updated_at: t, version: nextVersion },
@@ -105,6 +179,10 @@ app.put('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
 
 // 删除（同时清理其关联的文件）
 app.delete('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
+  // 先确认便签存在，避免删除请求对不存在的 id 也产生副作用
+  if (!db.prepare('SELECT 1 FROM notes WHERE id = ?').get(req.params.id)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: '便签不存在' });
+  }
   const files = db.prepare('SELECT stored_name FROM files WHERE note_id = ?').all(req.params.id) as {
     stored_name: string;
   }[];
@@ -116,12 +194,11 @@ app.delete('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
     }
   }
   db.prepare('DELETE FROM files WHERE note_id = ?').run(req.params.id);
-  const result = db.prepare('DELETE FROM notes WHERE id = ?').run(req.params.id);
-  if (result.changes === 0) return res.status(404).json({ error: 'NOT_FOUND', message: '便签不存在' });
+  db.prepare('DELETE FROM notes WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
 });
 
-// 批量导入：前端把 JSON / Markdown 统一解析成 { notes: [...] } 后提交。
+// 批量导入：前端把 JSON / Markdown 统一解析成 { notes: [...] } 后分批提交。
 // 保留原 id 与创建/更新时间，便于跨部署迁移后仍能与原实例对应；同 id 默认跳过，避免重复导入。
 app.post('/api/import', requireAuth, (req: Request, res: Response) => {
   const raw = req.body?.notes;
@@ -217,25 +294,36 @@ app.post('/api/files', requireAuth, upload.single('file'), (req: Request, res: R
       name: record.original_name,
       mime: record.mime_type,
       size: record.size,
-      url: `/api/files/${record.id}?token=${encodeURIComponent(req.headers.authorization!.slice(7))}`,
+      url: `/api/files/${record.id}?token=${fileToken(record.id)}`,
     },
   });
 });
 
-// 注意：图片 <img> 无法设置 Authorization 头，因此读取接口支持 ?token= 查询参数
+// 注意：图片 <img> 无法设置 Authorization 头，因此读取接口支持 ?token= 查询参数。
+// token 可以是该文件的只读令牌（新链接），也可以是主密钥（旧便签里的链接，过渡期兼容）。
 app.get('/api/files/:id', (req: Request, res: Response) => {
   const token = typeof req.query.token === 'string' ? req.query.token : '';
   const header = req.headers.authorization;
   const secret = header?.startsWith('Bearer ') ? header.slice(7).trim() : token;
-  if (!isValidSecret(secret)) return res.status(401).send('Unauthorized');
+  if (!isValidSecret(secret) && !safeEqual(token, fileToken(req.params.id))) {
+    return res.status(401).send('Unauthorized');
+  }
 
   const row = db.prepare('SELECT * FROM files WHERE id = ?').get(req.params.id) as FileRow | undefined;
   if (!row) return res.status(404).send('Not Found');
   const filePath = path.join(UPLOAD_DIR, row.stored_name);
   if (!fs.existsSync(filePath)) return res.status(404).send('Not Found');
 
-  res.setHeader('Content-Type', row.mime_type);
-  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(row.original_name)}`);
+  const { contentType, inline } = fileResponseMeta(row.original_name, row.mime_type);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader(
+    'Content-Disposition',
+    `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.original_name)}`
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  // 纵深防御：即使有人上传了 HTML，同源打开也执行不了脚本
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox; form-action 'none'; base-uri 'none'");
+  res.setHeader('Referrer-Policy', 'no-referrer');
   res.sendFile(filePath);
 });
 

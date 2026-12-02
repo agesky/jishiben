@@ -30,10 +30,15 @@ COPY --from=builder /app/server/package.json ./server/package.json
 COPY --from=builder /app/server/node_modules ./server/node_modules
 COPY --from=builder /app/server/dist ./server/dist
 COPY --from=builder /app/web/dist ./web/dist
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-# 以非 root 用户运行；数据目录交给挂载卷，这里只确保存在且可写
-RUN addgroup -S app && adduser -S -G app app && mkdir -p /app/data && chown -R app:app /app
-USER app
+# 入口脚本先修正挂载卷属主，再降权到 app 用户运行应用（进程本身始终非 root）
+RUN apk add --no-cache su-exec \
+    && addgroup -S app && adduser -S -G app app \
+    && mkdir -p /app/data && chown -R app:app /app \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh
+USER root
 
 EXPOSE 3001
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "server/dist/index.js"]
