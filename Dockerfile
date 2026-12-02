@@ -36,6 +36,7 @@ COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN apk add --no-cache su-exec \
     && addgroup -S app && adduser -S -G app app \
     && mkdir -p /app/data && chown -R app:app /app \
+    && sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh
 USER root
 
