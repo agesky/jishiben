@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, setSecret, clearSecret } from '../api';
+import { PROJECT_REPOSITORY } from '../constants';
 
 interface Props {
   onUnlock: (secret: string) => void;
@@ -50,7 +51,7 @@ export function LockScreen({ onUnlock }: Props) {
         <p className="lock-hint">密钥由服务器管理员设置，仅你一人持有</p>
         <a
           className="project-link lock-project-link"
-          href={__BUILD_INFO__.repository}
+          href={PROJECT_REPOSITORY}
           target="_blank"
           rel="noopener noreferrer"
         >

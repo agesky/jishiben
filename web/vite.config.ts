@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { PROJECT_REPOSITORY } from './src/constants';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
 
@@ -46,7 +47,8 @@ const buildInfo = {
   version: readVersion(),
   commit: readCommit(),
   buildTime: new Date().toISOString(),
-  repository: 'https://github.com/agesky/jishiben',
+  // 固定指向项目官方仓库；即便 fork 出去构建，也保持不变
+  repository: PROJECT_REPOSITORY,
 };
 
 /** Workers Static Assets / Pages 的响应头配置文件。

@@ -141,6 +141,8 @@ function ensureSchema(db: D1Database): Promise<void> {
 /* 应用                                                                 */
 /* ------------------------------------------------------------------ */
 const app = new Hono<{ Bindings: Env }>();
+/** 弱密钥提示只在首个实例里打一次日志，避免刷屏 */
+let weakKeyWarned = false;
 
 /** API 统一响应头。静态资源由 Workers Static Assets 托管，其安全头由构建产物里的 _headers 提供。 */
 app.use('*', async (c, next) => {
@@ -167,15 +169,28 @@ app.use('/api/*', async (c, next) => {
       503
     );
   }
+  // 不强制长度，但短口令在边缘限流下仍可能被猜出：仅在日志里提示一次，不影响鉴权与响应
+  if (secret.length < 12 && !weakKeyWarned) {
+    weakKeyWarned = true;
+    console.warn('[jishiben] SECRET_KEY 较短，建议用 openssl rand -hex 32 生成随机长串，并配置 WAF 限速规则');
+  }
 
   const header = c.req.header('Authorization') ?? '';
-  const provided = header.startsWith('Bearer ') ? header.slice(7).trim() : (c.req.query('token') ?? '');
-  let allowed = !!provided && (await safeEqual(provided, secret));
-  if (!allowed && provided && c.req.method === 'GET') {
-    // 图片 <img> 无法设置 Authorization 头，允许每文件派生的只读令牌
+  const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  // 主密钥只接受 Authorization 头：不再让 ?token= 成为所有 /api/* 的通用凭证，
+  // 避免密钥出现在访问日志、浏览器历史与 Referer 里。
+  let allowed = !!bearer && (await safeEqual(bearer, secret));
+  if (!allowed && c.req.method === 'GET') {
+    // URL 里的 ?token= 只对文件读取接口有效（<img> 无法设置 Authorization 头）
     const match = /^\/api\/files\/([^/]+)$/.exec(new URL(c.req.url).pathname);
     if (match) {
-      allowed = await safeEqual(provided, await fileToken(secret, decodeURIComponent(match[1])));
+      const token = c.req.query('token') ?? '';
+      if (token) {
+        const id = decodeURIComponent(match[1]);
+        // 新链接用按文件派生的只读令牌；旧便签里以主密钥作 token 的链接为过渡期兼容
+        allowed =
+          (await safeEqual(token, await fileToken(secret, id))) || (await safeEqual(token, secret));
+      }
     }
   }
   if (!allowed) return c.json({ error: 'UNAUTHORIZED', message: '访问密钥无效' }, 401);
@@ -271,9 +286,12 @@ app.delete('/api/notes/:id', async (c) => {
   const { results } = await c.env.DB.prepare('SELECT stored_name FROM files WHERE note_id = ?').bind(id).all<{
     stored_name: string;
   }>();
+  // 两条删除放在同一个 batch 里原子生效，避免中途失败留下孤儿记录
   for (const f of results) await c.env.FILES.delete(f.stored_name);
-  await c.env.DB.prepare('DELETE FROM files WHERE note_id = ?').bind(id).run();
-  await c.env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM files WHERE note_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id),
+  ]);
   return c.json({ ok: true });
 });
 
@@ -299,8 +317,14 @@ app.post('/api/import', async (c) => {
     updated_at: num(item?.updated_at, t),
     version: Math.max(1, Math.floor(num(item?.version, 1))),
   }));
-  // 同一批里出现重复 id 时保留最后一条，避免 batch 内主键冲突
-  const notes = Array.from(new Map(mapped.map((n) => [n.id, n])).values());
+  // 同一批里出现重复 id 时保留首条，避免 batch 内主键冲突；与 Node 版语义一致。
+  // 用 seen 集合而非 Map 覆盖，保证按输入顺序保留第一次出现的那条。
+  const seen = new Set<string>();
+  const notes = mapped.filter((n) => {
+    if (seen.has(n.id)) return false;
+    seen.add(n.id);
+    return true;
+  });
 
   const insertSql =
     'INSERT INTO notes (id, title, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?)';
@@ -315,10 +339,10 @@ app.post('/api/import', async (c) => {
   for (let i = 0; i < notes.length; i += BATCH) {
     const slice = notes.slice(i, i + BATCH);
     const placeholders = slice.map(() => '?').join(',');
-    const found = await c.env.DB.prepare(`SELECT id FROM notes WHERE id IN (${placeholders})`)
+    const found = await c.env.DB.prepare(`SELECT id, version FROM notes WHERE id IN (${placeholders})`)
       .bind(...slice.map((n) => n.id))
-      .all<{ id: string }>();
-    const existing = new Set(found.results.map((r) => r.id));
+      .all<{ id: string; version: number }>();
+    const existing = new Map(found.results.map((r) => [r.id, r.version]));
     const statements: D1PreparedStatement[] = [];
     for (const note of slice) {
       if (existing.has(note.id)) {
@@ -326,8 +350,10 @@ app.post('/api/import', async (c) => {
           skipped++;
           continue;
         }
+        // 覆盖时版本只增不减，避免导入旧备份把 version 往回拨，破坏乐观锁
+        const version = Math.max(existing.get(note.id)!, note.version) + 1;
         statements.push(
-          c.env.DB.prepare(updateSql).bind(note.title, note.content, note.updated_at, note.version, note.id)
+          c.env.DB.prepare(updateSql).bind(note.title, note.content, note.updated_at, version, note.id)
         );
         overwritten++;
       } else {
@@ -373,9 +399,15 @@ app.post('/api/files', async (c) => {
   await c.env.FILES.put(key, await file.arrayBuffer(), {
     httpMetadata: { contentType: file.type || 'application/octet-stream' },
   });
-  await c.env.DB.prepare(
-    'INSERT INTO files (id, stored_name, original_name, mime_type, size, note_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).bind(id, key, file.name, file.type || 'application/octet-stream', file.size, noteId, Date.now()).run();
+  try {
+    await c.env.DB.prepare(
+      'INSERT INTO files (id, stored_name, original_name, mime_type, size, note_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).bind(id, key, file.name, file.type || 'application/octet-stream', file.size, noteId, Date.now()).run();
+  } catch (err) {
+    // 元数据写入失败时回收已写入的 R2 对象，避免留下界面无法管理的孤儿文件
+    await c.env.FILES.delete(key);
+    throw err;
+  }
 
   const secret = String(c.env.SECRET_KEY ?? '').trim();
   const token = await fileToken(secret, id);

@@ -8,12 +8,17 @@ services:
     container_name: jishiben
     restart: unless-stopped
     ports:
-      - "${PORT:-3001}:3001"
+      # 默认只绑定回环，配合宿主机 nginx 反代提供 HTTPS，避免外网绕过 nginx 直连明文 HTTP；
+      # 没有 nginx、需要直接对外时，在 .env 里设 BIND_ADDRESS=0.0.0.0
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-3001}:3001"
     environment:
       # 必填：没有设置 SECRET_KEY 会直接报错退出，避免照抄示例配置以公开口令上线
       - SECRET_KEY=${SECRET_KEY:?请在 .env 中设置 SECRET_KEY}
       - PORT=3001
       - MAX_FILE_SIZE=${MAX_FILE_SIZE:-20}
+      # 走宿主机 nginx 反代时，容器看到的是 Docker 网关 IP，默认 loopback 会让限流退化成全局桶；
+      # 按实际网关网段配置，例如 TRUST_PROXY=172.16.0.0/12
+      - TRUST_PROXY=${TRUST_PROXY:-loopback}
     volumes:
       # 持久化便签数据库与上传文件；容器内路径固定为 /app/data
       - ${DATA_DIR:-./data}:/app/data

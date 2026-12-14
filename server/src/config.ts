@@ -38,3 +38,7 @@ if (!SECRET_KEY || isPlaceholderSecret(SECRET_KEY)) {
   );
   process.exit(1);
 }
+// 不强制长度，但短口令在限流下仍可能被猜出：启动时提示一次，不影响可用性
+if (SECRET_KEY.length < 12) {
+  console.warn('[config] SECRET_KEY 较短，建议用 openssl rand -hex 32 生成随机长串');
+}

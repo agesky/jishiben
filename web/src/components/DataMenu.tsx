@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { PROJECT_REPOSITORY } from '../constants';
 import {
   inlineAttachments,
   parseBackup,
@@ -47,7 +48,7 @@ export function DataMenu({ onChanged }: Props) {
     try {
       // 一次取回全文，避免逐条 getNote 的 N+1 请求
       const notes = await api.listNotesFull();
-      let backup: Backup = toBackup(notes, __BUILD_INFO__.version, __BUILD_INFO__.repository);
+      let backup: Backup = toBackup(notes, __BUILD_INFO__.version, PROJECT_REPOSITORY);
       let failed = 0;
       if (includeFiles) {
         const inlined = await inlineAttachments(backup, api.fileAsDataUri);
@@ -142,7 +143,7 @@ export function DataMenu({ onChanged }: Props) {
           <div className="data-panel-divider" />
           <a
             className="project-link"
-            href={__BUILD_INFO__.repository}
+            href={PROJECT_REPOSITORY}
             target="_blank"
             rel="noopener noreferrer"
           >

@@ -57,3 +57,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --keep-vars
+
+      # 限流是账号级 WAF 规则，不随代码下发；提示部署者确认已配置，避免误以为自动具备抗滥用保护
+      - name: 提示配置边缘限流
+        run: echo "::notice title=公开部署请确认已配置限流::Workers 版无代码级限流，请在 Cloudflare Dashboard 的 Security → WAF → Rate limiting rules 为认证、/api/import 与 /api/files 配置限速规则。详见 README「公开部署必须配置限流」。"

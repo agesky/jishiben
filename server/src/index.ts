@@ -10,9 +10,14 @@ import { requireAuth, isValidSecret, safeEqual } from './auth.js';
 
 const app = express();
 
-// 经本机 nginx 反代时按 X-Forwarded-For 识别客户端 IP，避免限流退化成所有请求共用的全局桶。
-// 只信任回环地址的代理：公网直连时不接受伪造的转发头。
-app.set('trust proxy', 'loopback');
+// 经 nginx 反代时按 X-Forwarded-For 识别客户端 IP，避免限流退化成所有请求共用的全局桶。
+// 默认只信任回环代理（本机 nginx）；容器里走 Docker 网关时，可用 TRUST_PROXY 指定可信网段，
+// 例如 TRUST_PROXY=172.16.0.0/12,10.0.0.0/8。公网直连时不接受伪造的转发头。
+const trustProxyEnv = (process.env.TRUST_PROXY || '').trim();
+app.set(
+  'trust proxy',
+  trustProxyEnv ? trustProxyEnv.split(',').map((s) => s.trim()).filter(Boolean) : 'loopback'
+);
 
 /* ------------------------------------------------------------------ */
 /* 安全响应头                                                          */
@@ -38,21 +43,31 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// 密钥是唯一的认证凭据：限制在线猜测速率。前后端同源部署（开发时 Vite 代理 /api），
-// 不需要 CORS；限额取宽松值，避免多设备轮询 + 自动保存被误伤。
-app.use(
-  '/api',
-  rateLimit({
-    windowMs: 60_000,
-    limit: 300,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    message: { error: 'RATE_LIMITED', message: '请求过于频繁，请稍后再试' },
-  })
-);
+// 失败请求专用限流桶：只统计 4xx/5xx 响应，专门压住密钥猜测（401），
+// 与下面宽松的通用桶互不干扰，正常轮询与自动保存不会被误伤。
+const authFailLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'RATE_LIMITED', message: '失败请求过于频繁，请稍后再试' },
+});
+// 通用限流：前后端同源部署（开发时 Vite 代理 /api），不需要 CORS；
+// 限额取宽松值，避免多设备轮询 + 自动保存被误伤。
+const apiLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 300,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'RATE_LIMITED', message: '请求过于频繁，请稍后再试' },
+});
 
-// 导入备份可能内嵌附件 data URI，放宽请求体上限
-app.use(express.json({ limit: '50mb' }));
+// JSON 解析放在限流之后；默认 1MB，只有 /api/import 在鉴权之后放宽到 50MB，
+// 避免未登录请求先被读进 50MB 内存。multer 的 multipart 不经过 express.json。
+const jsonSmall = express.json({ limit: '1mb' });
+const jsonImport = express.json({ limit: '50mb' });
+app.use('/api', authFailLimiter, apiLimiter);
 
 /* ------------------------------------------------------------------ */
 /* 工具                                                                 */
@@ -123,7 +138,7 @@ app.get('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
 });
 
 // 新建
-app.post('/api/notes', requireAuth, (req: Request, res: Response) => {
+app.post('/api/notes', requireAuth, jsonSmall, (req: Request, res: Response) => {
   const title = typeof req.body?.title === 'string' ? req.body.title : '';
   const content = typeof req.body?.content === 'string' ? req.body.content : '';
   const t = now();
@@ -142,7 +157,7 @@ app.post('/api/notes', requireAuth, (req: Request, res: Response) => {
 });
 
 // 更新（带 version 乐观锁，冲突返回 409）
-app.put('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
+app.put('/api/notes/:id', requireAuth, jsonSmall, (req: Request, res: Response) => {
   const existing = db.prepare('SELECT * FROM notes WHERE id = ?').get(req.params.id) as NoteRow | undefined;
   if (!existing) return res.status(404).json({ error: 'NOT_FOUND', message: '便签不存在' });
 
@@ -197,14 +212,16 @@ app.delete('/api/notes/:id', requireAuth, (req: Request, res: Response) => {
       /* 文件可能已不存在，忽略 */
     }
   }
-  db.prepare('DELETE FROM files WHERE note_id = ?').run(req.params.id);
-  db.prepare('DELETE FROM notes WHERE id = ?').run(req.params.id);
+  db.transaction(() => {
+    db.prepare('DELETE FROM files WHERE note_id = ?').run(req.params.id);
+    db.prepare('DELETE FROM notes WHERE id = ?').run(req.params.id);
+  })();
   res.json({ ok: true });
 });
 
 // 批量导入：前端把 JSON / Markdown 统一解析成 { notes: [...] } 后分批提交。
 // 保留原 id 与创建/更新时间，便于跨部署迁移后仍能与原实例对应；同 id 默认跳过，避免重复导入。
-app.post('/api/import', requireAuth, (req: Request, res: Response) => {
+app.post('/api/import', requireAuth, jsonImport, (req: Request, res: Response) => {
   const raw = req.body?.notes;
   if (!Array.isArray(raw)) {
     return res.status(400).json({ error: 'INVALID_IMPORT', message: '缺少 notes 数组' });
@@ -216,7 +233,7 @@ app.post('/api/import', requireAuth, (req: Request, res: Response) => {
   const t = now();
   const num = (value: any, fallback: number): number =>
     typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-  const notes = raw.map((item: any) => ({
+  const mapped = raw.map((item: any) => ({
     id: typeof item?.id === 'string' && item.id ? item.id : uid(),
     title: typeof item?.title === 'string' ? item.title : '',
     content: typeof item?.content === 'string' ? item.content : '',
@@ -224,8 +241,18 @@ app.post('/api/import', requireAuth, (req: Request, res: Response) => {
     updated_at: num(item?.updated_at, t),
     version: Math.max(1, Math.floor(num(item?.version, 1))),
   }));
+  // 同一批里出现重复 id 时保留首条，避免主键冲突导致整批失败；与 Workers 版语义一致。
+  // 用 seen 集合而非 Map 覆盖，保证按输入顺序保留第一次出现的那条。
+  const seen = new Set<string>();
+  const notes = mapped.filter((n) => {
+    if (seen.has(n.id)) return false;
+    seen.add(n.id);
+    return true;
+  });
 
-  const exists = db.prepare('SELECT 1 FROM notes WHERE id = ?');
+  const exists = db.prepare('SELECT version FROM notes WHERE id = ?') as {
+    get: (id: string) => { version: number } | undefined;
+  };
   const insert = db.prepare(
     'INSERT INTO notes (id, title, content, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?)'
   );
@@ -237,12 +264,20 @@ app.post('/api/import', requireAuth, (req: Request, res: Response) => {
   let overwritten = 0;
   db.transaction(() => {
     for (const note of notes) {
-      if (exists.get(note.id)) {
+      const existing = exists.get(note.id);
+      if (existing) {
         if (mode === 'skip') {
           skipped++;
           continue;
         }
-        update.run(note.title, note.content, note.updated_at, note.version, note.id);
+        // 覆盖时版本只增不减，避免导入旧备份把 version 往回拨，破坏乐观锁
+        update.run(
+          note.title,
+          note.content,
+          note.updated_at,
+          Math.max(existing.version, note.version) + 1,
+          note.id
+        );
         overwritten++;
       } else {
         insert.run(note.id, note.title, note.content, note.created_at, note.updated_at, note.version);
@@ -374,13 +409,16 @@ app.delete('/api/files/:id', requireAuth, (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-// multer 的 LIMIT_FILE_SIZE 错误统一转成 413，与 Workers 版行为一致
+// 上传 / JSON 请求体超限统一转成 413，避免把含内部路径的异常堆栈打进日志
 app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
   if (err?.code === 'LIMIT_FILE_SIZE') {
     return res.status(413).json({
       error: 'TOO_LARGE',
       message: `文件超过大小限制 (${Math.round(MAX_FILE_SIZE / 1024 / 1024)}MB)`,
     });
+  }
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({ error: 'TOO_LARGE', message: '请求体超过大小限制' });
   }
   return next(err);
 });

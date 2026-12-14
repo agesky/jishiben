@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { BuildInfo } from '../types';
+import { PROJECT_REPOSITORY } from '../constants';
 
 /** 顶部栏版本标识：优先读取部署产物 /version.json（no-store），
  *  避免浏览器缓存旧 JS 导致显示的版本不是当前线上版本。 */
@@ -27,7 +28,7 @@ export function VersionBadge() {
     `版本 v${info.version}`,
     info.commit ? `commit ${info.commit}` : '',
     `构建于 ${new Date(info.buildTime).toLocaleString()}`,
-    `仓库 ${info.repository}`,
+    `仓库 ${PROJECT_REPOSITORY}`,
   ]
     .filter(Boolean)
     .join('\n');

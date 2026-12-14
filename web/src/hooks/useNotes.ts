@@ -42,6 +42,15 @@ export function useNotes() {
   const toastTimer = useRef<number | null>(null);
   /** 已切走的便签若发生版本冲突，暂存起来，下次打开时再让用户选择 */
   const pendingConflicts = useRef<Map<string, Conflict>>(new Map());
+  /** 切走时按便签 id 隔离的「未确认保存」草稿快照：保存成功后清除，失败后保留以便切回重试。
+   *  seq 用于区分同一便签的多次保存，避免晚到的旧响应覆盖用户更新的草稿。 */
+  const pendingDrafts = useRef<Map<string, { draft: Draft; seq: number }>>(new Map());
+  const saveSeq = useRef<Map<string, number>>(new Map());
+  const nextSeq = useCallback((id: string): number => {
+    const n = (saveSeq.current.get(id) ?? 0) + 1;
+    saveSeq.current.set(id, n);
+    return n;
+  }, []);
 
   useEffect(() => {
     activeIdRef.current = activeId;
@@ -121,6 +130,18 @@ export function useNotes() {
     api.getNote(activeId)
       .then((note) => {
         if (cancelled || activeIdRef.current !== activeId) return;
+        const pending = pendingDrafts.current.get(activeId);
+        // 上次切走时保存失败：优先恢复本地草稿（不与云端静默合并），并自动重试保存
+        if (pending) {
+          const restored: Note = { ...note, ...pending.draft };
+          draftRef.current = { ...pending.draft };
+          activeNoteRef.current = restored;
+          dirtyRef.current = true;
+          setActiveNote(restored);
+          setSync('saving');
+          void performSaveRef.current({ snapshot: { id: activeId, draft: pending.draft, seq: pending.seq } });
+          return;
+        }
         draftRef.current = { title: note.title, content: note.content, version: note.version };
         activeNoteRef.current = note;
         dirtyRef.current = false;
@@ -135,25 +156,40 @@ export function useNotes() {
     };
   }, [activeId, showToast]);
 
+  /** performSave 的最新引用，供定义在它之前的「切换便签」effect 调用 */
+  const performSaveRef = useRef<
+    (options?: { force?: boolean; flush?: boolean; snapshot?: { id: string; draft: Draft; seq: number } }) => Promise<void>
+  >(async () => {});
+
   /**
-   * 保存当前草稿。
+   * 保存草稿。
    * - force：用户显式选择「保留我的修改」时才使用，绕过版本检查；
-   * - flush：切换便签 / 新建时调用，跳过 IME 组合检查（用户已离开输入框），但仍带版本检查。
+   * - flush：切换便签 / 新建时调用，跳过 IME 组合检查（用户已离开输入框），但仍带版本检查；
+   * - snapshot：切走便签时传入该便签的草稿快照，不依赖已切换的 activeIdRef / draftRef。
    */
   const performSave = useCallback(
-    async (options: { force?: boolean; flush?: boolean } = {}) => {
+    async (
+      options: { force?: boolean; flush?: boolean; snapshot?: { id: string; draft: Draft; seq: number } } = {}
+    ) => {
       // 组合未结束时绝不保存：此时发出去的是拼音串，且服务端回写会打断输入
       if (composingRef.current && !options.flush) return;
-      const id = activeIdRef.current;
-      const draft = draftRef.current;
+      const id = options.snapshot?.id ?? activeIdRef.current;
+      const draft = options.snapshot?.draft ?? draftRef.current;
+      const seq = options.snapshot?.seq;
+      const isCurrent = activeIdRef.current === id;
       if (!id || !draft) return;
-      setSync('saving');
+      // 已切走的便签在后台保存，不改动当前便签的同步状态
+      if (isCurrent) setSync('saving');
       try {
         const saved = await api.updateNote(id, { ...draft, ...(options.force ? { force: true } : {}) });
+        // 仅当没有更新版本的草稿时才清理暂存，避免晚到的旧响应删掉用户新编辑的草稿
+        if (seq !== undefined && pendingDrafts.current.get(id)?.seq === seq) {
+          pendingDrafts.current.delete(id);
+        }
         // 只同步服务端的版本号与时间，绝不把返回的 title/content 写回本地：
         // 网络往返期间用户通常还在继续输入，写回旧内容会覆盖新输入、打断 IME 组合。
         // 同时校验仍停留在这条便签，避免晚到的响应污染已切换的新便签。
-        if (activeIdRef.current === id) {
+        if (isCurrent) {
           if (draftRef.current) {
             draftRef.current = { ...draftRef.current, version: saved.version };
             dirtyRef.current = false;
@@ -169,10 +205,12 @@ export function useNotes() {
           // 不再用远端内容静默覆盖本地输入：两份都留着，让用户决定。
           // 即使已经切走也暂存，避免本地草稿无声丢失。
           const remote = err.body.note as Note;
-          const local = draftRef.current ? { ...draftRef.current } : { ...draft };
+          const local = isCurrent && draftRef.current ? { ...draftRef.current } : { ...draft };
           const c: Conflict = { noteId: id, local, remote };
           pendingConflicts.current.set(id, c);
-          if (activeIdRef.current === id) {
+          // 本地内容已交给冲突横幅保管，撤掉暂存草稿，避免切走再切回反复重试旧草稿
+          pendingDrafts.current.delete(id);
+          if (isCurrent) {
             // 组合中不能改动 DOM，等输入结束后再展示选择条
             if (!composingRef.current) setConflict(c);
             setSync('error');
@@ -180,13 +218,18 @@ export function useNotes() {
           showToast('检测到其他设备修改，请选择保留哪一份');
           return;
         }
-        if (activeIdRef.current !== id) return; // 已切走，忽略这条便签的失败
+        // 切走时失败：草稿仍留在 pendingDrafts（按 id 隔离），切回该便签会自动重试
+        if (!isCurrent) {
+          showToast('上一条便签未保存，已暂存，切回后可重试');
+          return;
+        }
         setSync('error');
         showToast(err?.message || '保存失败，稍后重试');
       }
     },
     [refreshList, showToast]
   );
+  performSaveRef.current = performSave;
 
   /** 冲突处理：用户显式选择后才允许 force 覆盖，否则用云端版本替换本地 */
   const resolveConflict = useCallback(
@@ -194,6 +237,7 @@ export function useNotes() {
       const current = conflict;
       if (!current) return;
       pendingConflicts.current.delete(current.noteId);
+      pendingDrafts.current.delete(current.noteId);
       setConflict(null);
       if (activeIdRef.current !== current.noteId) return;
 
@@ -251,23 +295,29 @@ export function useNotes() {
     [performSave]
   );
 
-  /** 选中便签：切走前把未保存的草稿按原 id 立即发出，避免落到新便签上 */
+  /** 选中便签：切走前把未保存的草稿按原 id 存快照并立即发出，避免落到新便签上或失败时丢失 */
   const selectNote = useCallback(
     (id: string) => {
-      if (id === activeIdRef.current) return;
-      if (dirtyRef.current) {
+      const oldId = activeIdRef.current;
+      if (id === oldId) return;
+      if (dirtyRef.current && oldId && draftRef.current) {
         if (saveTimer.current) {
           window.clearTimeout(saveTimer.current);
           saveTimer.current = null;
         }
-        void performSave({ flush: true });
+        const draft = { ...draftRef.current };
+        const seq = nextSeq(oldId);
+        pendingDrafts.current.set(oldId, { draft, seq });
+        void performSave({ flush: true, snapshot: { id: oldId, draft, seq } });
       }
       draftRef.current = null;
+      dirtyRef.current = false;
+      activeNoteRef.current = null;
       activeIdRef.current = id;
       setActiveId(id);
       setConflict(pendingConflicts.current.get(id) ?? null);
     },
-    [performSave]
+    [performSave, nextSeq]
   );
 
   /** 新建便签：保存旧草稿与创建并行，创建结果直接填入编辑器，列表刷新放后台 */
@@ -276,7 +326,15 @@ export function useNotes() {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    const pending = dirtyRef.current ? performSave({ flush: true }) : Promise.resolve();
+    // 旧草稿按 id 存快照后再保存，失败时保留以便切回重试
+    const oldId = activeIdRef.current;
+    let pending: Promise<void> = Promise.resolve();
+    if (dirtyRef.current && oldId && draftRef.current) {
+      const draft = { ...draftRef.current };
+      const seq = nextSeq(oldId);
+      pendingDrafts.current.set(oldId, { draft, seq });
+      pending = performSave({ flush: true, snapshot: { id: oldId, draft, seq } });
+    }
     try {
       const [, created] = await Promise.all([pending, api.createNote()]);
       activeNoteRef.current = created;
@@ -294,7 +352,7 @@ export function useNotes() {
       // 创建可能已经成功、只是保存旧草稿出错，刷新列表避免新便签要等下一轮轮询才出现
       void refreshList();
     }
-  }, [performSave, refreshList, showToast]);
+  }, [performSave, refreshList, showToast, nextSeq]);
 
   /** 删除便签：立即从列表移除并反馈，网络请求与列表校准放后台，失败回滚 */
   const removeNote = useCallback(
@@ -306,6 +364,7 @@ export function useNotes() {
       setNotes(next);
       showToast('已删除');
       pendingConflicts.current.delete(id);
+      pendingDrafts.current.delete(id);
       if (conflict?.noteId === id) setConflict(null);
 
       if (id === activeIdRef.current) {
