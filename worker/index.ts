@@ -10,6 +10,11 @@ export interface Env {
    *  Text 类型若被填成纯数字等值，env 中可能不是字符串，故统一用 String() 转换后再使用。 */
   SECRET_KEY?: unknown;
   MAX_FILE_SIZE?: unknown;
+  /** 四个限流 binding 由 wrangler.jsonc 的 ratelimits 注入；缺失或调用异常时按故障策略处理。 */
+  PREAUTH_IP_LIMITER?: RateLimit;
+  API_LIMITER?: RateLimit;
+  IMPORT_LIMITER?: RateLimit;
+  UPLOAD_LIMITER?: RateLimit;
 }
 
 interface NoteRow {
@@ -96,6 +101,49 @@ function fileResponseMeta(name: string, mime: string): { contentType: string; in
   return { contentType: inline ? mime : 'application/octet-stream', inline };
 }
 
+/* ------------------------------------------------------------------ */
+/* 限流                                                                 */
+/* ------------------------------------------------------------------ */
+
+/** 统一 429。binding 不提供精确剩余次数或重置时间，不伪造 Retry-After。 */
+const RATE_LIMITED = { error: 'RATE_LIMITED', message: '请求过于频繁，请稍后再试' } as const;
+
+type LimiterName = 'preauth-ip' | 'api' | 'import' | 'upload';
+type RouteClass = 'api' | 'import' | 'upload';
+type LimitResult = 'ok' | 'limited' | 'error';
+
+/** 只把摘要用作计数 key：原始密钥、认证头、附件 token、原始 IP 都不进 key / 日志 / 响应。 */
+async function digestKey(prefix: string, value: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', encoder.encode(`${prefix}:${value}`));
+  return `${prefix}:${base64url(new Uint8Array(buf))}`;
+}
+
+/** 日志只记 limiter 名称、路由类别和错误类别，不含任何可还原身份的值。 */
+function logLimitError(limiter: LimiterName, route: RouteClass, err: unknown): void {
+  const kind = typeof err === 'string' ? err : err instanceof Error ? err.name : typeof err;
+  console.warn('[ratelimit]', JSON.stringify({ limiter, route, error: kind }));
+}
+
+/** limiter 缺失或抛错时返回 error，由调用方按 fail-open / fail-closed 约定决定。 */
+async function checkLimit(
+  limiter: RateLimit | undefined,
+  key: string,
+  name: LimiterName,
+  route: RouteClass
+): Promise<LimitResult> {
+  if (!limiter) {
+    logLimitError(name, route, 'MISSING_BINDING');
+    return 'error';
+  }
+  try {
+    const { success } = await limiter.limit({ key });
+    return success ? 'ok' : 'limited';
+  } catch (err) {
+    logLimitError(name, route, err);
+    return 'error';
+  }
+}
+
 /** 惰性建表：一键部署 / 新建 D1 后首次请求自动完成初始化。
  *  逐条执行而非 db.exec(多条SQL)，兼容 wrangler dev 的本地 D1 模拟。 */
 let schemaReady: Promise<void> | null = null;
@@ -152,16 +200,28 @@ app.use('*', async (c, next) => {
   c.header('X-Frame-Options', 'DENY');
 });
 
-/** 统一鉴权中间件：Authorization: Bearer <key>；文件读取兼容 ?token= 只读令牌。
+/** /api/* 统一中间件：IP 预限流 → 鉴权 → 实例级 / 高成本路由限流 → 建表与业务处理。
+ *  预限流在比对密钥之前，触发上限后即使带正确密钥也会暂时返回 429。
  *  SECRET_KEY 无论配置为 Secret（密钥）还是 Text（文本）类型，env 中都可读取为字符串。 */
 app.use('/api/*', async (c, next) => {
-  try {
-    await ensureSchema(c.env.DB);
-  } catch (err) {
-    console.error('[middleware] DB init error:', err);
-    return c.json({ error: 'DB_INIT_FAILED', message: '数据库初始化失败，请稍后重试' }, 500);
-  }
+  const path = new URL(c.req.url).pathname;
+  const route: RouteClass =
+    c.req.method === 'POST' && path === '/api/import'
+      ? 'import'
+      : c.req.method === 'POST' && path === '/api/files'
+        ? 'upload'
+        : 'api';
 
+  // 1. 只信 Cloudflare 提供的来源 IP；本地开发没有该头时用固定测试 key，
+  //    绝不退回客户端可伪造的 X-Forwarded-For。此处尚未比对任何凭据。
+  const ip = c.req.header('CF-Connecting-IP') ?? '';
+  const ipKey = await digestKey('preauth-ip', ip || 'local-dev');
+  const pre = await checkLimit(c.env.PREAUTH_IP_LIMITER, ipKey, 'preauth-ip', route);
+  if (pre === 'limited') return c.json(RATE_LIMITED, 429);
+  // 预限流依赖异常：继续校验凭据，但错误凭据不再按常规 401 处理
+  const preauthDegraded = pre === 'error';
+
+  // 2. 鉴权：Authorization: Bearer <key>；文件读取兼容 ?token= 只读令牌
   const secret = String(c.env.SECRET_KEY ?? '').trim();
   if (isPlaceholder(secret)) {
     return c.json(
@@ -169,10 +229,10 @@ app.use('/api/*', async (c, next) => {
       503
     );
   }
-  // 不强制长度，但短口令在边缘限流下仍可能被猜出：仅在日志里提示一次，不影响鉴权与响应
+  // 不强制长度，但短口令在近似限流下仍可能被猜出：仅在日志里提示一次，不影响鉴权与响应
   if (secret.length < 12 && !weakKeyWarned) {
     weakKeyWarned = true;
-    console.warn('[jishiben] SECRET_KEY 较短，建议用 openssl rand -hex 32 生成随机长串，并配置 WAF 限速规则');
+    console.warn('[jishiben] SECRET_KEY 较短，建议用 openssl rand -hex 32 生成随机长串');
   }
 
   const header = c.req.header('Authorization') ?? '';
@@ -193,7 +253,35 @@ app.use('/api/*', async (c, next) => {
       }
     }
   }
-  if (!allowed) return c.json({ error: 'UNAUTHORIZED', message: '访问密钥无效' }, 401);
+  if (!allowed) {
+    // 预限流失效期间，错误凭据按约定 fail-closed 返回通用 503，不继续常规 401 处理
+    if (preauthDegraded) {
+      return c.json({ error: 'SERVICE_UNAVAILABLE', message: '服务暂时不可用，请稍后重试' }, 503);
+    }
+    return c.json({ error: 'UNAUTHORIZED', message: '访问密钥无效' }, 401);
+  }
+
+  // 3. 认证成功后检查实例级一般限额与导入 / 上传专属限额。
+  //    项目是单密钥设计，因此这是「整个部署实例」的额度，不是每用户额度。
+  //    四个 binding 各有独立 namespace，共用同一实例 key 也不会串计数；
+  //    不用 note/file id 当身份，避免换 id 就获得新额度。
+  const installationKey = await digestKey('installation', secret);
+  const general = await checkLimit(c.env.API_LIMITER, installationKey, 'api', route);
+  if (general === 'limited') return c.json(RATE_LIMITED, 429);
+  if (route !== 'api') {
+    const name: LimiterName = route;
+    const limiter = route === 'import' ? c.env.IMPORT_LIMITER : c.env.UPLOAD_LIMITER;
+    const extra = await checkLimit(limiter, installationKey, name, route);
+    if (extra === 'limited') return c.json(RATE_LIMITED, 429);
+  }
+
+  // 4. 全部通过后才初始化 D1、进入业务处理（请求体解析在各 handler 内）
+  try {
+    await ensureSchema(c.env.DB);
+  } catch (err) {
+    console.error('[middleware] DB init error:', err);
+    return c.json({ error: 'DB_INIT_FAILED', message: '数据库初始化失败，请稍后重试' }, 500);
+  }
   await next();
 });
 

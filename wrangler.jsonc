@@ -20,6 +20,14 @@
       "bucket_name": "jishiben-files"
     }
   ],
+  // namespace_id 只需在配置里选一个账号内未被其他 Worker 使用的正整数，无需在 Dashboard 创建。
+  // 阈值按「5 台设备 × 每 60 秒 4 次轮询 + 图片/附件请求 + 自动保存」估算后留余量，可按 429 日志调整。
+  "ratelimits": [
+    { "name": "PREAUTH_IP_LIMITER", "namespace_id": "8101", "simple": { "limit": 300, "period": 60 } },
+    { "name": "API_LIMITER", "namespace_id": "8102", "simple": { "limit": 600, "period": 60 } },
+    { "name": "IMPORT_LIMITER", "namespace_id": "8103", "simple": { "limit": 10, "period": 60 } },
+    { "name": "UPLOAD_LIMITER", "namespace_id": "8104", "simple": { "limit": 60, "period": 60 } }
+  ],
   "vars": {
     "MAX_FILE_SIZE": "20"
   }
